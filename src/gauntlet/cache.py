@@ -1,0 +1,47 @@
+"""On-disk response cache so repeated runs are free and reproducible."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import asdict
+from pathlib import Path
+
+from gauntlet.providers import Completion
+
+
+def cache_key(
+    model: str, messages: list[dict[str, str]], temperature: float, max_tokens: int
+) -> str:
+    payload = json.dumps(
+        {"m": model, "msg": messages, "t": temperature, "mx": max_tokens},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class ResponseCache:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(self.path)
+        self._db.execute("CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, value TEXT)")
+        self._db.commit()
+
+    def get(self, key: str) -> Completion | None:
+        row = self._db.execute("SELECT value FROM responses WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        return Completion(**json.loads(row[0]))
+
+    def put(self, key: str, value: Completion) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO responses (key, value) VALUES (?, ?)",
+            (key, json.dumps(asdict(value))),
+        )
+        self._db.commit()
+
+    def close(self) -> None:
+        self._db.close()

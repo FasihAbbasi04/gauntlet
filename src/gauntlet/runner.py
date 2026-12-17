@@ -1,0 +1,155 @@
+"""Run every test case against every variant, concurrently, with caching and a cost cap."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from gauntlet.cache import ResponseCache, cache_key
+from gauntlet.config import RunConfig, TestCase, Variant
+from gauntlet.providers import Completion, Provider, ProviderError
+from gauntlet.scorers import CheckResult, run_check
+
+_VAR = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+class TemplateError(ValueError):
+    pass
+
+
+def render(template: str, variables: dict[str, Any]) -> str:
+    """Fill `{{name}}` placeholders. Single braces are left alone so JSON examples are safe."""
+
+    def sub(m: re.Match[str]) -> str:
+        key = m.group(1)
+        if key not in variables:
+            raise TemplateError(f"missing variable {key!r}")
+        return str(variables[key])
+
+    return _VAR.sub(sub, template)
+
+
+@dataclass
+class CaseResult:
+    test_id: str
+    variant: str
+    tags: list[str]
+    prompt: str
+    output: str = ""
+    checks: list[CheckResult] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    latency_ms: float = 0.0
+    cached: bool = False
+    error: str | None = None
+
+    @property
+    def passed(self) -> bool:
+        return self.error is None and all(c.passed for c in self.checks)
+
+
+@dataclass
+class RunResult:
+    config: RunConfig
+    results: list[CaseResult]
+    started_at: str
+    duration_s: float
+    spent_usd: float
+    budget_exceeded: bool = False
+
+
+class _Budget:
+    def __init__(self, limit: float | None) -> None:
+        self.limit = limit
+        self.spent = 0.0
+        self.exceeded = False
+
+    def allow(self) -> bool:
+        if self.limit is not None and self.spent >= self.limit:
+            self.exceeded = True
+            return False
+        return True
+
+
+def _messages(variant: Variant, prompt: str) -> list[dict[str, str]]:
+    msgs: list[dict[str, str]] = []
+    if variant.system:
+        msgs.append({"role": "system", "content": variant.system})
+    msgs.append({"role": "user", "content": prompt})
+    return msgs
+
+
+async def _run_one(
+    variant: Variant,
+    test: TestCase,
+    config: RunConfig,
+    provider: Provider,
+    cache: ResponseCache | None,
+    budget: _Budget,
+    sem: asyncio.Semaphore,
+) -> CaseResult:
+    result = CaseResult(test_id=test.id, variant=variant.name, tags=test.tags, prompt="")
+    try:
+        result.prompt = render(variant.prompt, test.vars)
+    except TemplateError as exc:
+        result.error = str(exc)
+        return result
+
+    messages = _messages(variant, result.prompt)
+    key = cache_key(variant.model, messages, variant.temperature, variant.max_tokens)
+    completion: Completion | None = cache.get(key) if cache else None
+    if completion is not None:
+        result.cached = True
+    else:
+        async with sem:
+            if not budget.allow():
+                result.error = "skipped: cost budget reached"
+                return result
+            try:
+                completion = await provider.complete(
+                    variant.model, messages, variant.temperature, variant.max_tokens
+                )
+            except ProviderError as exc:
+                result.error = f"provider error: {exc}"
+                return result
+            budget.spent += completion.cost_usd
+            if cache:
+                cache.put(key, completion)
+
+    result.output = completion.text
+    result.input_tokens = completion.input_tokens
+    result.output_tokens = completion.output_tokens
+    result.cost_usd = completion.cost_usd
+    result.latency_ms = completion.latency_ms
+    result.checks = [run_check(c, completion.text) for c in [*config.default_checks, *test.checks]]
+    return result
+
+
+async def run(
+    config: RunConfig,
+    provider: Provider,
+    cache: ResponseCache | None = None,
+) -> RunResult:
+    started = datetime.now(UTC).isoformat(timespec="seconds")
+    t0 = time.perf_counter()
+    budget = _Budget(config.max_cost_usd)
+    sem = asyncio.Semaphore(max(1, config.concurrency))
+    tasks = [
+        _run_one(v, t, config, provider, cache, budget, sem)
+        for v in config.variants
+        for t in config.tests
+    ]
+    results = await asyncio.gather(*tasks)
+    return RunResult(
+        config=config,
+        results=list(results),
+        started_at=started,
+        duration_s=time.perf_counter() - t0,
+        spent_usd=budget.spent,
+        budget_exceeded=budget.exceeded,
+    )

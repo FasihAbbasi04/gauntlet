@@ -1,0 +1,97 @@
+# Gauntlet
+
+**Put your prompts and models through the gauntlet before your users do.**
+
+Gauntlet compares prompt and model variants on *your own* test cases, attacks them with
+red-team packs, and reports quality, failures, cost and latency side by side. It can gate
+pull requests in CI when quality drops or attacks start working.
+
+> Status: early development (milestone 1 of 6). See the [roadmap](#roadmap).
+
+## Why
+
+Teams shipping LLM features change a prompt or swap a model and can't quickly tell what broke.
+Checks are spot tests in a playground, safety testing is skipped until an incident, and cost
+shows up on the invoice. Gauntlet answers three questions before every release:
+
+1. Is the new prompt or model better or worse on our cases, and where?
+2. Can it be broken by common attacks?
+3. What does it cost per 1,000 requests, and how slow is it at p95?
+
+It is built for small teams (2 to 20 people) with one or two LLM features and no ML platform team.
+
+## Quickstart
+
+```bash
+pip install -e ".[dev]"
+
+# No API key needed: runs the example with an offline stand-in model
+gauntlet run examples/support-bot/gauntlet.yaml --offline
+
+# Real models through OpenRouter (one key, many providers)
+export OPENROUTER_API_KEY=...
+gauntlet run examples/support-bot/gauntlet.yaml --out runs/today.json --max-cost 0.25
+
+# Compare against a baseline and fail on regressions (what CI will run)
+gauntlet compare runs/baseline.json runs/today.json --fail-on-regression
+```
+
+Model ids in the example (`openai/gpt-4o-mini`, `meta-llama/llama-3.1-8b-instruct`) are
+OpenRouter ids; swap in any model listed on openrouter.ai.
+
+## How it works
+
+```
+gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► run.json ──► report / compare / CI
+  variants        async,      (any model)    deterministic
+  test cases      cached,                    checks, then
+  checks          cost-capped                LLM judge (M3)
+```
+
+- **Variants** are prompt × model combinations. **Test cases** fill `{{variables}}` in the
+  prompt and carry their own checks (`contains`, `not_contains`, `regex`, `equals`,
+  `json_valid`, `max_length`).
+- Every response is cached on disk by (model, messages, params), so re-runs are free and
+  reproducible.
+- Cost comes from the provider's reported usage, not estimates. `--max-cost` stops new calls
+  once the budget is spent.
+- Pass rates are reported with 95% Wilson intervals, because 20 test cases can't tell 80%
+  from 90%, and the report should say so.
+
+## Design decisions
+
+| Decision | Why |
+| --- | --- |
+| Deterministic checks before any LLM judge | Cheaper, exact and explainable. The judge is only for what rules can't express. |
+| One OpenAI-compatible gateway | One key and one code path for many providers; new backends implement a 2-method interface. |
+| Results as a versioned JSON file | The same file feeds the terminal, the web report and CI. No server to run. |
+| Confidence intervals on pass rates | Small eval sets are noisy; showing the interval stops over-reading a 5-point change. |
+
+## Roadmap
+
+| Milestone | Scope | Status |
+| --- | --- | --- |
+| 1. Core runner | Config, OpenRouter client, cache, deterministic checks, cost/latency, CLI | Done |
+| 2. Comparison | Baseline history in SQLite, richer diffs, cost-vs-quality view | Next |
+| 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Planned |
+| 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
+| 5. Report UI | Static React report: summary, quality-vs-cost chart, failures, red-team grid; live demo | Planned |
+| 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |
+
+## How it compares
+
+Mature tools such as [promptfoo](https://github.com/promptfoo/promptfoo), garak and DeepEval
+cover far more ground. Gauntlet is deliberately narrower and goes deeper on three things:
+measuring whether the LLM judge can be trusted, red-team results broken down by attack
+category, and putting quality, cost and latency in one report a PM can take to a launch review.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check . && ruff format --check . && mypy && pytest
+```
+
+## License
+
+MIT
