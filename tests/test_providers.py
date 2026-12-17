@@ -111,3 +111,22 @@ def test_router_reports_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     with pytest.raises(ProviderError, match="GEMINI_API_KEY"):
         ProviderRouter().get("gemini")
+
+
+@respx.mock
+def test_daily_quota_429_is_not_retried() -> None:
+    body = [
+        {
+            "error": {
+                "code": 429,
+                "message": "You exceeded your current quota",
+                "details": [
+                    {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel"}]}
+                ],
+            }
+        }
+    ]
+    route = respx.post(OPENROUTER_URL).mock(return_value=httpx.Response(429, json=body))
+    with pytest.raises(ProviderError, match="HTTP 429: You exceeded your current quota"):
+        _call(OpenRouterProvider(api_key="k"))
+    assert route.call_count == 1

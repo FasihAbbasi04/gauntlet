@@ -89,9 +89,11 @@ class OpenAICompatibleProvider:
                 latency_ms = (time.perf_counter() - start) * 1000
                 if resp.status_code == 200:
                     return _parse_completion(resp.json(), latency_ms)
-                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                last_error = f"HTTP {resp.status_code}: {_error_message(resp)}"
                 if resp.status_code not in (408, 429) and resp.status_code < 500:
                     break
+                if resp.status_code == 429 and _is_daily_quota(resp):
+                    break  # retrying cannot help until the quota resets
             if attempt < self._max_retries:
                 await asyncio.sleep(min(2 ** (attempt + 1), 30) + random.random())
         raise ProviderError(last_error)
@@ -144,6 +146,26 @@ class ProviderRouter:
     async def aclose(self) -> None:
         for p in self._live.values():
             await p.aclose()
+
+
+def _error_payload(resp: httpx.Response) -> dict[str, object]:
+    try:
+        data = resp.json()
+    except ValueError:
+        return {}
+    if isinstance(data, list) and data:  # Gemini wraps errors in a list
+        data = data[0]
+    err = data.get("error") if isinstance(data, dict) else None
+    return err if isinstance(err, dict) else {}
+
+
+def _error_message(resp: httpx.Response) -> str:
+    msg = _error_payload(resp).get("message")
+    return str(msg)[:200] if msg else resp.text[:200]
+
+
+def _is_daily_quota(resp: httpx.Response) -> bool:
+    return "PerDay" in str(_error_payload(resp).get("details", ""))
 
 
 def _parse_completion(data: dict[str, object], latency_ms: float) -> Completion:

@@ -28,7 +28,11 @@ pip install -e ".[dev]"
 # No API key needed: runs the example with an offline stand-in model
 gauntlet run examples/support-bot/gauntlet.yaml --offline
 
-# Real models through OpenRouter (one key, many providers)
+# Real models through Gemini (free tier works)...
+export GEMINI_API_KEY=...
+gauntlet run examples/support-bot/gemini.yaml --out runs/today.json
+
+# ...or through OpenRouter (one key, many providers)
 export OPENROUTER_API_KEY=...
 gauntlet run examples/support-bot/gauntlet.yaml --out runs/today.json --max-cost 0.25
 
@@ -41,8 +45,25 @@ gauntlet compare @baseline @latest --fail-on-regression
 gauntlet compare runs/old.json runs/new.json --max-drop 0.05   # files work too
 ```
 
-Model ids in the example (`openai/gpt-4o-mini`, `meta-llama/llama-3.1-8b-instruct`) are
-OpenRouter ids; swap in any model listed on openrouter.ai.
+Each variant names its `provider` (`openrouter` or `gemini`) and model id. OpenRouter reports
+the exact cost of each call; for Gemini, set `input_price_per_mtok` and `output_price_per_mtok`
+on the variant and thinking tokens are billed as output.
+
+## First results
+
+A real run of the [support-bot example](examples/support-bot/gemini.yaml) on Gemini, 20 cases
+per variant ([raw run](docs/sample-runs/gemini-support-bot.json)):
+
+| Variant | Model | Pass rate (95% CI) | $ / 1K requests | p50 / p95 latency |
+| --- | --- | --- | --- | --- |
+| flash-lite | gemini-3.5-flash-lite | 100% (84–100%) | $0.104 | 1.7 s / 7.3 s |
+| flash-lite-3.1 | gemini-3.1-flash-lite | 100% (84–100%) | $0.130 | 0.7 s / 2.7 s |
+| flash-lite-terse | gemini-3.5-flash-lite, shorter prompt | 90% (70–97%) | $0.081 | 5.2 s / 7.8 s |
+
+What it shows: the shorter system prompt saves 22% on cost but drops the refund email
+details and the Settings path for export. The older 3.1 model is as accurate and 2.7x faster
+at p95 for 25% more cost. Twenty easy cases can't separate the two full prompts (both 100%,
+with wide intervals), which is why the red-team packs and LLM judge come next.
 
 ## How it works
 
@@ -85,6 +106,7 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 | 1. Core runner | Config, OpenRouter client, cache, deterministic checks, cost/latency, CLI | Done |
 | 2. Comparison | Run history in SQLite, baselines, per-tag results, cost-quality frontier, cost/latency diffs | Done |
 | 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Next |
+| (extra) Gemini provider | Gemini via its OpenAI-compatible API, per-variant pricing, thinking-token billing | Done |
 | 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
 | 5. Report UI | Static React report: summary, quality-vs-cost chart, failures, red-team grid; live demo | Planned |
 | 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |

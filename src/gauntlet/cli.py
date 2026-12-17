@@ -9,6 +9,7 @@ from typing import Annotated, Any
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from gauntlet.cache import ResponseCache
@@ -152,14 +153,31 @@ def run(
             raise typer.Exit(2) from exc
     cache = None if no_cache or offline else ResponseCache(cache_path)
 
+    n_calls = len(cfg.variants) * len(cfg.tests)
+    progress = Progress(
+        TextColumn("Running"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TextColumn("{task.fields[errors]} errors"),
+        TimeElapsedColumn(),
+        console=console,
+        transient=True,
+    )
+    task = progress.add_task("run", total=n_calls, errors=0)
+    errors = 0
+
+    def on_result(r: Any) -> None:
+        nonlocal errors
+        errors += r.error is not None
+        progress.update(task, advance=1, errors=errors)
+
     async def go() -> Any:
         try:
-            return await run_eval(cfg, provider, cache)
+            return await run_eval(cfg, provider, cache, on_result)
         finally:
             await provider.aclose()
 
-    n_calls = len(cfg.variants) * len(cfg.tests)
-    with console.status(f"Running {n_calls} calls across {len(cfg.variants)} variants..."):
+    with progress:
         result = asyncio.run(go())
     if cache:
         cache.close()

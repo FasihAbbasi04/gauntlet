@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -152,17 +153,20 @@ async def run(
     config: RunConfig,
     provider: Provider | ProviderRouter,
     cache: ResponseCache | None = None,
+    on_result: Callable[[CaseResult], None] | None = None,
 ) -> RunResult:
     started = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.perf_counter()
     budget = _Budget(config.max_cost_usd)
     sem = asyncio.Semaphore(max(1, config.concurrency))
-    tasks = [
-        _run_one(v, t, config, provider, cache, budget, sem)
-        for v in config.variants
-        for t in config.tests
-    ]
-    results = await asyncio.gather(*tasks)
+
+    async def tracked(v: Variant, t: TestCase) -> CaseResult:
+        r = await _run_one(v, t, config, provider, cache, budget, sem)
+        if on_result:
+            on_result(r)
+        return r
+
+    results = await asyncio.gather(*(tracked(v, t) for v in config.variants for t in config.tests))
     return RunResult(
         config=config,
         results=list(results),
