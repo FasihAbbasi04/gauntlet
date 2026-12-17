@@ -13,6 +13,8 @@ from rich.table import Table
 
 from gauntlet.cache import ResponseCache
 from gauntlet.config import load_config
+from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
+from gauntlet.history import HistoryStore
 from gauntlet.providers import EchoProvider, OpenRouterProvider, Provider, ProviderError
 from gauntlet.report import compare, load_run, to_dict, write_run
 from gauntlet.runner import run as run_eval
@@ -28,8 +30,9 @@ def _summary_table(data: dict[str, Any]) -> Table:
         t.add_column(col, justify="left" if col in ("Variant", "Model") else "right")
     for s in data["summary"]:
         lo, hi = s["pass_rate_ci"]
+        star = " *" if s.get("on_frontier") else ""
         t.add_row(
-            s["variant"],
+            s["variant"] + star,
             s["model"],
             f"{s['pass_rate']:.0%} ({lo:.0%}–{hi:.0%})  {s['passed']}/{s['n']}",
             str(s["errors"]),
@@ -37,7 +40,57 @@ def _summary_table(data: dict[str, Any]) -> Table:
             f"{s['latency_p50_ms']:.0f}",
             f"{s['latency_p95_ms']:.0f}",
         )
+    t.caption = "* on the cost-quality frontier (no other variant is both cheaper and better)"
     return t
+
+
+def _tags_table(data: dict[str, Any]) -> Table | None:
+    tags = data.get("tags") or []
+    if not tags:
+        return None
+    variants = [s["variant"] for s in data["summary"]]
+    t = Table(title="Pass rate by tag")
+    t.add_column("Tag")
+    for v in variants:
+        t.add_column(v, justify="right")
+    by_tag: dict[str, dict[str, Any]] = {}
+    for row in tags:
+        by_tag.setdefault(row["tag"], {})[row["variant"]] = row
+    for tag, cells in by_tag.items():
+        t.add_row(
+            tag,
+            *[
+                f"{cells[v]['pass_rate']:.0%} ({cells[v]['passed']}/{cells[v]['n']})"
+                if v in cells
+                else "-"
+                for v in variants
+            ],
+        )
+    return t
+
+
+def _print_run(data: dict[str, Any], show_failures: int) -> None:
+    console.print(_summary_table(data))
+    tags = _tags_table(data)
+    if tags is not None:
+        console.print(tags)
+    fails = _failures_table(data, show_failures)
+    if fails is not None:
+        console.print(fails)
+
+
+def _load_ref(ref: str, history_path: Path) -> dict[str, Any]:
+    """Load a run.json path, or a history reference: @latest, @previous, @baseline, @<id>."""
+    if ref.startswith("@"):
+        store = HistoryStore(history_path)
+        try:
+            return store.resolve(ref[1:])
+        except KeyError as exc:
+            console.print(f"[red]{exc.args[0]}[/red]")
+            raise typer.Exit(2) from exc
+        finally:
+            store.close()
+    return load_run(ref)
 
 
 def _failures_table(data: dict[str, Any], limit: int) -> Table | None:
@@ -71,6 +124,14 @@ def run(
         bool, typer.Option(help="Use the offline echo provider (no API key, no cost).")
     ] = False,
     show_failures: Annotated[int, typer.Option(help="Failures to print.")] = 10,
+    history: Annotated[
+        bool, typer.Option(help="Save the run to local history for later comparison.")
+    ] = True,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+    label: Annotated[str, typer.Option(help="A note to store with the run.")] = "",
+    set_baseline: Annotated[
+        bool, typer.Option(help="Make this run the baseline that future runs compare against.")
+    ] = False,
 ) -> None:
     """Run every test case against every variant and write run.json."""
     try:
@@ -102,10 +163,15 @@ def run(
 
     path = write_run(result, out)
     data = to_dict(result)
-    console.print(_summary_table(data))
-    fails = _failures_table(data, show_failures)
-    if fails is not None:
-        console.print(fails)
+    _print_run(data, show_failures)
+    if history:
+        store = HistoryStore(history_path)
+        run_id = store.save(data, label)
+        if set_baseline:
+            store.set_baseline(run_id)
+        store.close()
+        note = " and set as baseline" if set_baseline else ""
+        console.print(f"Saved as run [bold]#{run_id}[/bold] in history{note}.")
     cached = sum(1 for r in result.results if r.cached)
     spent_label = "simulated, offline" if offline else "this run"
     console.print(
@@ -118,37 +184,51 @@ def run(
 
 @app.command()
 def show(
-    run_file: Annotated[Path, typer.Argument(help="A run.json written by `gauntlet run`.")],
+    run_file: Annotated[
+        str, typer.Argument(help="A run.json path, or @latest / @baseline / @<id>.")
+    ],
     show_failures: Annotated[int, typer.Option(help="Failures to print.")] = 10,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
 ) -> None:
     """Print the summary of a saved run."""
-    data = load_run(run_file)
-    console.print(_summary_table(data))
-    fails = _failures_table(data, show_failures)
-    if fails is not None:
-        console.print(fails)
+    _print_run(_load_ref(str(run_file), history_path), show_failures)
 
 
 @app.command("compare")
 def compare_cmd(
-    baseline: Annotated[Path, typer.Argument(help="Baseline run.json.")],
-    current: Annotated[Path, typer.Argument(help="Current run.json.")],
+    baseline: Annotated[
+        str, typer.Argument(help="Baseline: a run.json path or @baseline / @<id>.")
+    ],
+    current: Annotated[str, typer.Argument(help="Current: a run.json path or @latest / @<id>.")],
     fail_on_regression: Annotated[
         bool, typer.Option(help="Exit 1 if any case went from pass to fail.")
     ] = False,
     max_drop: Annotated[
         float, typer.Option(help="Exit 1 if any variant's pass rate drops more than this (0-1).")
     ] = 1.0,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
 ) -> None:
-    """Diff two runs: pass-rate changes and cases that flipped."""
-    diff = compare(load_run(baseline), load_run(current))
-    t = Table(title="Pass rate change vs baseline")
+    """Diff two runs: pass rate, cost and latency changes, and cases that flipped."""
+    diff = compare(_load_ref(baseline, history_path), _load_ref(current, history_path))
+    t = Table(title="Change vs baseline")
     t.add_column("Variant")
+    t.add_column("Pass rate", justify="right")
     t.add_column("Δ pass rate", justify="right")
-    for v, d in diff["pass_rate_delta"].items():
+    t.add_column("Δ $ / 1K req", justify="right")
+    t.add_column("Δ p95 ms", justify="right")
+    for row in diff["variants"]:
+        d = row["pass_rate_delta"]
         colour = "red" if d < 0 else "green" if d > 0 else "white"
-        t.add_row(v, f"[{colour}]{d:+.1%}[/{colour}]")
+        t.add_row(
+            row["variant"],
+            f"{row['pass_rate']:.0%}",
+            f"[{colour}]{d:+.1%}[/{colour}]",
+            f"{row['cost_per_1k_delta']:+.4f}",
+            f"{row['latency_p95_delta_ms']:+.0f}",
+        )
     console.print(t)
+    if diff["new_variants"]:
+        console.print(f"New variants with no baseline: {', '.join(diff['new_variants'])}")
     for label, key, colour in (("Regressions", "regressions", "red"), ("Fixes", "fixes", "green")):
         items = diff[key]
         if items:
@@ -158,6 +238,51 @@ def compare_cmd(
     worst = min(diff["pass_rate_delta"].values(), default=0.0)
     if (fail_on_regression and diff["regressions"]) or -worst > max_drop:
         raise typer.Exit(1)
+
+
+@app.command("history")
+def history_cmd(
+    limit: Annotated[int, typer.Option(help="How many recent runs to list.")] = 15,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+) -> None:
+    """List recent runs, newest first."""
+    store = HistoryStore(history_path)
+    records = store.list(limit)
+    store.close()
+    if not records:
+        console.print("No runs yet. Run `gauntlet run <config>` first.")
+        return
+    t = Table(title="Run history")
+    for col in ("#", "Started (UTC)", "Description", "Label", "Best pass rate", "Baseline"):
+        t.add_column(col)
+    for r in records:
+        best = max(r.summary, key=lambda s: s["pass_rate"], default=None)
+        t.add_row(
+            str(r.id),
+            r.started_at,
+            r.description,
+            r.label,
+            f"{best['pass_rate']:.0%} ({best['variant']})" if best else "-",
+            "yes" if r.is_baseline else "",
+        )
+    console.print(t)
+
+
+@app.command("baseline")
+def baseline_cmd(
+    run_id: Annotated[int, typer.Argument(help="Run id from `gauntlet history`.")],
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+) -> None:
+    """Mark a past run as the baseline."""
+    store = HistoryStore(history_path)
+    try:
+        store.set_baseline(run_id)
+    except KeyError as exc:
+        console.print(f"[red]{exc.args[0]}[/red]")
+        raise typer.Exit(2) from exc
+    finally:
+        store.close()
+    console.print(f"Run #{run_id} is now the baseline.")
 
 
 if __name__ == "__main__":  # pragma: no cover

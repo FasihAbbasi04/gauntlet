@@ -6,7 +6,7 @@ Gauntlet compares prompt and model variants on *your own* test cases, attacks th
 red-team packs, and reports quality, failures, cost and latency side by side. It can gate
 pull requests in CI when quality drops or attacks start working.
 
-> Status: early development (milestone 1 of 6). See the [roadmap](#roadmap).
+> Status: early development (milestone 2 of 6 done). See the [roadmap](#roadmap).
 
 ## Why
 
@@ -32,8 +32,13 @@ gauntlet run examples/support-bot/gauntlet.yaml --offline
 export OPENROUTER_API_KEY=...
 gauntlet run examples/support-bot/gauntlet.yaml --out runs/today.json --max-cost 0.25
 
-# Compare against a baseline and fail on regressions (what CI will run)
-gauntlet compare runs/baseline.json runs/today.json --fail-on-regression
+# Every run is saved to local history. Pin one as the baseline...
+gauntlet history
+gauntlet baseline 1
+
+# ...then diff new runs against it, and fail on regressions (what CI will run)
+gauntlet compare @baseline @latest --fail-on-regression
+gauntlet compare runs/old.json runs/new.json --max-drop 0.05   # files work too
 ```
 
 Model ids in the example (`openai/gpt-4o-mini`, `meta-llama/llama-3.1-8b-instruct`) are
@@ -55,6 +60,12 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
   reproducible.
 - Cost comes from the provider's reported usage, not estimates. `--max-cost` stops new calls
   once the budget is spent.
+- Results are broken down by test-case **tag** (billing, scope, security...), so you see *where*
+  a variant fails, not just how often.
+- Variants on the **cost-quality frontier** are starred: if another variant is both cheaper
+  and better, the dominated one is never the right choice.
+- `compare` shows pass rate, cost and p95 latency changes per variant, plus every case that
+  flipped from pass to fail.
 - Pass rates are reported with 95% Wilson intervals, because 20 test cases can't tell 80%
   from 90%, and the report should say so.
 
@@ -72,8 +83,8 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 | Milestone | Scope | Status |
 | --- | --- | --- |
 | 1. Core runner | Config, OpenRouter client, cache, deterministic checks, cost/latency, CLI | Done |
-| 2. Comparison | Baseline history in SQLite, richer diffs, cost-vs-quality view | Next |
-| 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Planned |
+| 2. Comparison | Run history in SQLite, baselines, per-tag results, cost-quality frontier, cost/latency diffs | Done |
+| 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Next |
 | 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
 | 5. Report UI | Static React report: summary, quality-vs-cost chart, failures, red-team grid; live demo | Planned |
 | 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |

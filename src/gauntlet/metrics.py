@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gauntlet.runner import CaseResult, RunResult
 
@@ -45,6 +45,48 @@ class VariantSummary:
     latency_p50_ms: float
     latency_p95_ms: float
     avg_output_tokens: float
+    on_frontier: bool = False
+
+
+@dataclass(frozen=True)
+class TagSummary:
+    tag: str
+    variant: str
+    n: int
+    passed: int
+    pass_rate: float
+
+
+def mark_frontier(summaries: list[VariantSummary]) -> list[VariantSummary]:
+    """Flag variants on the cost-quality Pareto frontier.
+
+    A variant is dominated if another is at least as good on pass rate and at least as cheap,
+    and strictly better on one of the two. Dominated variants are never the right choice.
+    """
+
+    def dominated(a: VariantSummary) -> bool:
+        return any(
+            b is not a
+            and b.pass_rate >= a.pass_rate
+            and b.cost_per_1k_requests <= a.cost_per_1k_requests
+            and (b.pass_rate > a.pass_rate or b.cost_per_1k_requests < a.cost_per_1k_requests)
+            for b in summaries
+        )
+
+    return [replace(s, on_frontier=not dominated(s)) for s in summaries]
+
+
+def summarize_tags(run: RunResult) -> list[TagSummary]:
+    out: list[TagSummary] = []
+    tags = sorted({t for r in run.results for t in r.tags})
+    for tag in tags:
+        for v in run.config.variants:
+            rows = [r for r in run.results if r.variant == v.name and tag in r.tags]
+            passed = sum(1 for r in rows if r.passed)
+            out.append(
+                TagSummary(tag, v.name, len(rows), passed, passed / len(rows) if rows else 0.0)
+            )
+    return out
 
 
 def summarize(run: RunResult) -> list[VariantSummary]:
@@ -71,4 +113,4 @@ def summarize(run: RunResult) -> list[VariantSummary]:
                 avg_output_tokens=(sum(r.output_tokens for r in ok) / len(ok)) if ok else 0.0,
             )
         )
-    return out
+    return mark_frontier(out)

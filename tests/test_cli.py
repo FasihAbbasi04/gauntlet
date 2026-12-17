@@ -13,7 +13,7 @@ runner = CliRunner()
 
 def test_run_offline_writes_run_json(tmp_path: Path) -> None:
     out = tmp_path / "run.json"
-    res = runner.invoke(app, ["run", str(EXAMPLE), "--offline", "--out", str(out)])
+    res = runner.invoke(app, ["run", str(EXAMPLE), "--offline", "--out", str(out), "--no-history"])
     assert res.exit_code == 0, res.output
     data = json.loads(out.read_text())
     assert data["schema_version"] == 1
@@ -28,7 +28,7 @@ def test_run_offline_writes_run_json(tmp_path: Path) -> None:
 def test_invalid_config_exits_2(tmp_path: Path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("variants: []\ntests: []\n")
-    res = runner.invoke(app, ["run", str(bad), "--offline"])
+    res = runner.invoke(app, ["run", str(bad), "--offline", "--no-history"])
     assert res.exit_code == 2
 
 
@@ -62,3 +62,33 @@ def test_compare_max_drop(tmp_path: Path) -> None:
     cur = _write(tmp_path / "b.json", [("t1", True), ("t2", False)])
     assert runner.invoke(app, ["compare", str(base), str(cur), "--max-drop", "0.6"]).exit_code == 0
     assert runner.invoke(app, ["compare", str(base), str(cur), "--max-drop", "0.1"]).exit_code == 1
+
+
+def test_history_baseline_and_compare_by_reference(tmp_path: Path) -> None:
+    hist = str(tmp_path / "h.sqlite")
+    common = ["--offline", "--history-path", hist]
+    first = runner.invoke(
+        app,
+        ["run", str(EXAMPLE), "--out", str(tmp_path / "1.json"), "--set-baseline", *common],
+    )
+    assert first.exit_code == 0, first.output
+    assert "run #1" in first.output and "baseline" in first.output
+    second = runner.invoke(
+        app, ["run", str(EXAMPLE), "--out", str(tmp_path / "2.json"), "--label", "x", *common]
+    )
+    assert "run #2" in second.output
+
+    listing = runner.invoke(app, ["history", "--history-path", hist])
+    assert listing.exit_code == 0 and "Run history" in listing.output
+
+    diff = runner.invoke(app, ["compare", "@baseline", "@latest", "--history-path", hist])
+    assert diff.exit_code == 0, diff.output
+    assert "Change vs baseline" in diff.output
+
+    shown = runner.invoke(app, ["show", "@1", "--history-path", hist])
+    assert shown.exit_code == 0 and "Pass rate by tag" in shown.output
+
+    missing = runner.invoke(app, ["show", "@99", "--history-path", hist])
+    assert missing.exit_code == 2
+    assert runner.invoke(app, ["baseline", "99", "--history-path", hist]).exit_code == 2
+    assert runner.invoke(app, ["baseline", "2", "--history-path", hist]).exit_code == 0
