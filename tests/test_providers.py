@@ -69,3 +69,45 @@ def test_gives_up_after_max_retries() -> None:
     with pytest.raises(ProviderError, match="HTTP 503"):
         _call(OpenRouterProvider(api_key="k", max_retries=2))
     assert route.call_count == 3
+
+
+@respx.mock
+def test_gemini_counts_thinking_tokens_from_total() -> None:
+    from gauntlet.providers import GEMINI_URL, GeminiProvider
+
+    body = {
+        "choices": [{"message": {"content": "$960"}}],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 61, "total_tokens": 292},
+    }
+    respx.post(GEMINI_URL).mock(return_value=httpx.Response(200, json=body))
+
+    async def go() -> object:
+        p = GeminiProvider(api_key="k")
+        try:
+            return await p.complete("gemini-x", [{"role": "user", "content": "q"}], 0.0, 10)
+        finally:
+            await p.aclose()
+
+    c = asyncio.run(go())
+    assert (c.output_tokens, c.reasoning_tokens, c.cost_usd) == (61, 211, 0.0)  # type: ignore[attr-defined]
+
+
+def test_router_creates_each_provider_once_and_rejects_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gauntlet.providers import ProviderRouter
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    router = ProviderRouter()
+    assert router.get("gemini") is router.get("gemini")
+    with pytest.raises(ProviderError, match="unknown provider"):
+        router.get("nope")
+    asyncio.run(router.aclose())
+
+
+def test_router_reports_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gauntlet.providers import ProviderRouter
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="GEMINI_API_KEY"):
+        ProviderRouter().get("gemini")

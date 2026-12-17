@@ -15,7 +15,7 @@ from gauntlet.cache import ResponseCache
 from gauntlet.config import load_config
 from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
 from gauntlet.history import HistoryStore
-from gauntlet.providers import EchoProvider, OpenRouterProvider, Provider, ProviderError
+from gauntlet.providers import EchoProvider, Provider, ProviderError, ProviderRouter
 from gauntlet.report import compare, load_run, to_dict, write_run
 from gauntlet.runner import run as run_eval
 
@@ -142,11 +142,14 @@ def run(
     if max_cost is not None:
         cfg.max_cost_usd = max_cost
 
-    try:
-        provider: Provider = EchoProvider() if offline else OpenRouterProvider()
-    except ProviderError as exc:
-        console.print(f"[red]{exc}[/red]. Set it, or pass --offline to try without a key.")
-        raise typer.Exit(2) from exc
+    provider: Provider | ProviderRouter = EchoProvider() if offline else ProviderRouter()
+    if isinstance(provider, ProviderRouter):
+        try:
+            for name in sorted({v.provider for v in cfg.variants}):
+                provider.get(name)  # fail fast on a missing key, before any call is made
+        except ProviderError as exc:
+            console.print(f"[red]{exc}[/red]. Set it, or pass --offline to try without a key.")
+            raise typer.Exit(2) from exc
     cache = None if no_cache or offline else ResponseCache(cache_path)
 
     async def go() -> Any:

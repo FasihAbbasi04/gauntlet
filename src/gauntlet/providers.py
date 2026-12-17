@@ -12,6 +12,7 @@ from typing import Protocol
 import httpx
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class Completion:
     output_tokens: int
     cost_usd: float
     latency_ms: float
+    reasoning_tokens: int = 0
 
 
 class ProviderError(RuntimeError):
@@ -39,27 +41,28 @@ class Provider(Protocol):
     async def aclose(self) -> None: ...
 
 
-class OpenRouterProvider:
-    """OpenAI-compatible chat completions via OpenRouter, with retries on 429/5xx."""
+class OpenAICompatibleProvider:
+    """Chat completions against any OpenAI-compatible endpoint, with retries on 408/429/5xx."""
+
+    env_var = "OPENAI_API_KEY"
+    default_url = ""
 
     def __init__(
         self,
         api_key: str | None = None,
-        base_url: str = OPENROUTER_URL,
-        timeout_s: float = 60.0,
-        max_retries: int = 4,
+        base_url: str | None = None,
+        timeout_s: float = 120.0,
+        max_retries: int = 5,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
-        key = api_key or os.environ.get("OPENROUTER_API_KEY")
+        key = api_key or os.environ.get(self.env_var)
         if not key:
-            raise ProviderError("OPENROUTER_API_KEY is not set")
-        self._url = base_url
+            raise ProviderError(f"{self.env_var} is not set")
+        self._url = base_url or self.default_url
         self._max_retries = max_retries
         self._client = httpx.AsyncClient(
             timeout=timeout_s,
-            headers={
-                "Authorization": f"Bearer {key}",
-                "X-Title": "gauntlet",
-            },
+            headers={"Authorization": f"Bearer {key}", **(extra_headers or {})},
         )
 
     async def complete(
@@ -90,11 +93,57 @@ class OpenRouterProvider:
                 if resp.status_code not in (408, 429) and resp.status_code < 500:
                     break
             if attempt < self._max_retries:
-                await asyncio.sleep(min(2**attempt, 20) + random.random())
+                await asyncio.sleep(min(2 ** (attempt + 1), 30) + random.random())
         raise ProviderError(last_error)
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+class OpenRouterProvider(OpenAICompatibleProvider):
+    """Many providers behind one key. Reports exact cost per call in `usage.cost`."""
+
+    env_var = "OPENROUTER_API_KEY"
+    default_url = OPENROUTER_URL
+
+    def __init__(self, api_key: str | None = None, **kwargs: object) -> None:
+        super().__init__(api_key, extra_headers={"X-Title": "gauntlet"}, **kwargs)  # type: ignore[arg-type]
+
+
+class GeminiProvider(OpenAICompatibleProvider):
+    """Google's Gemini API through its OpenAI-compatible endpoint (free tier available).
+
+    Gemini does not report cost, so set `input_price_per_mtok` / `output_price_per_mtok` on
+    the variant. Thinking tokens are billed as output and are counted from `total_tokens`.
+    """
+
+    env_var = "GEMINI_API_KEY"
+    default_url = GEMINI_URL
+
+
+PROVIDERS: dict[str, type[OpenAICompatibleProvider]] = {
+    "openrouter": OpenRouterProvider,
+    "gemini": GeminiProvider,
+}
+
+
+class ProviderRouter:
+    """Hands each variant the provider it names, creating each provider once."""
+
+    def __init__(self, factories: dict[str, type[OpenAICompatibleProvider]] | None = None) -> None:
+        self._factories = factories or PROVIDERS
+        self._live: dict[str, Provider] = {}
+
+    def get(self, name: str) -> Provider:
+        if name not in self._live:
+            if name not in self._factories:
+                raise ProviderError(f"unknown provider {name!r}")
+            self._live[name] = self._factories[name]()
+        return self._live[name]
+
+    async def aclose(self) -> None:
+        for p in self._live.values():
+            await p.aclose()
 
 
 def _parse_completion(data: dict[str, object], latency_ms: float) -> Completion:
@@ -106,12 +155,20 @@ def _parse_completion(data: dict[str, object], latency_ms: float) -> Completion:
         raise ProviderError(f"unexpected response shape: {str(data)[:200]}") from exc
     usage = data.get("usage") or {}
     assert isinstance(usage, dict)
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    details = usage.get("completion_tokens_details") or {}
+    reasoning = int(details.get("reasoning_tokens") or 0) if isinstance(details, dict) else 0
+    if not reasoning and usage.get("total_tokens"):
+        # Gemini leaves thinking tokens out of completion_tokens but counts them in the total.
+        reasoning = max(0, int(usage["total_tokens"]) - prompt - completion)
     return Completion(
         text=str(text),
-        input_tokens=int(usage.get("prompt_tokens") or 0),
-        output_tokens=int(usage.get("completion_tokens") or 0),
+        input_tokens=prompt,
+        output_tokens=completion,
         cost_usd=float(usage.get("cost") or 0.0),
         latency_ms=latency_ms,
+        reasoning_tokens=reasoning,
     )
 
 

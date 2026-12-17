@@ -11,7 +11,7 @@ from typing import Any
 
 from gauntlet.cache import ResponseCache, cache_key
 from gauntlet.config import RunConfig, TestCase, Variant
-from gauntlet.providers import Completion, Provider, ProviderError
+from gauntlet.providers import Completion, Provider, ProviderError, ProviderRouter
 from gauntlet.scorers import CheckResult, run_check
 
 _VAR = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -43,6 +43,7 @@ class CaseResult:
     checks: list[CheckResult] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
     cost_usd: float = 0.0
     latency_ms: float = 0.0
     cached: bool = False
@@ -76,6 +77,15 @@ class _Budget:
         return True
 
 
+def price(variant: Variant, c: Completion) -> float:
+    """Cost of a call: the provider's reported cost, or the variant's prices if it sets them."""
+    if variant.input_price_per_mtok is None and variant.output_price_per_mtok is None:
+        return c.cost_usd
+    pin = variant.input_price_per_mtok or 0.0
+    pout = variant.output_price_per_mtok or 0.0
+    return (c.input_tokens * pin + (c.output_tokens + c.reasoning_tokens) * pout) / 1_000_000
+
+
 def _messages(variant: Variant, prompt: str) -> list[dict[str, str]]:
     msgs: list[dict[str, str]] = []
     if variant.system:
@@ -88,7 +98,7 @@ async def _run_one(
     variant: Variant,
     test: TestCase,
     config: RunConfig,
-    provider: Provider,
+    provider: Provider | ProviderRouter,
     cache: ResponseCache | None,
     budget: _Budget,
     sem: asyncio.Semaphore,
@@ -101,7 +111,9 @@ async def _run_one(
         return result
 
     messages = _messages(variant, result.prompt)
-    key = cache_key(variant.model, messages, variant.temperature, variant.max_tokens)
+    key = cache_key(
+        variant.model, messages, variant.temperature, variant.max_tokens, variant.provider
+    )
     completion: Completion | None = cache.get(key) if cache else None
     if completion is not None:
         result.cached = True
@@ -111,20 +123,26 @@ async def _run_one(
                 result.error = "skipped: cost budget reached"
                 return result
             try:
-                completion = await provider.complete(
+                p = (
+                    provider.get(variant.provider)
+                    if isinstance(provider, ProviderRouter)
+                    else provider
+                )
+                completion = await p.complete(
                     variant.model, messages, variant.temperature, variant.max_tokens
                 )
             except ProviderError as exc:
                 result.error = f"provider error: {exc}"
                 return result
-            budget.spent += completion.cost_usd
+            budget.spent += price(variant, completion)
             if cache:
                 cache.put(key, completion)
 
     result.output = completion.text
     result.input_tokens = completion.input_tokens
     result.output_tokens = completion.output_tokens
-    result.cost_usd = completion.cost_usd
+    result.reasoning_tokens = completion.reasoning_tokens
+    result.cost_usd = price(variant, completion)
     result.latency_ms = completion.latency_ms
     result.checks = [run_check(c, completion.text) for c in [*config.default_checks, *test.checks]]
     return result
@@ -132,7 +150,7 @@ async def _run_one(
 
 async def run(
     config: RunConfig,
-    provider: Provider,
+    provider: Provider | ProviderRouter,
     cache: ResponseCache | None = None,
 ) -> RunResult:
     started = datetime.now(UTC).isoformat(timespec="seconds")

@@ -12,10 +12,14 @@ from gauntlet.providers import Completion
 
 
 def cache_key(
-    model: str, messages: list[dict[str, str]], temperature: float, max_tokens: int
+    model: str,
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    provider: str = "openrouter",
 ) -> str:
     payload = json.dumps(
-        {"m": model, "msg": messages, "t": temperature, "mx": max_tokens},
+        {"p": provider, "m": model, "msg": messages, "t": temperature, "mx": max_tokens},
         sort_keys=True,
         ensure_ascii=False,
     )

@@ -69,6 +69,9 @@ class Variant(_Strict):
     name: str
     model: str
     prompt: str
+    provider: Literal["openrouter", "gemini"] = "openrouter"
+    input_price_per_mtok: float | None = Field(default=None, ge=0)
+    output_price_per_mtok: float | None = Field(default=None, ge=0)
     system: str | None = None
     temperature: float = 0.0
     max_tokens: int = 512

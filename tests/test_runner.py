@@ -83,3 +83,18 @@ def test_wilson_interval_bounds() -> None:
     lo, hi = wilson_interval(10, 10)
     assert hi == 1.0 and 0.6 < lo < 0.75
     assert wilson_interval(0, 0) == (0.0, 0.0)
+
+
+def test_price_uses_variant_prices_and_bills_thinking_as_output() -> None:
+    from gauntlet.config import Variant
+    from gauntlet.runner import price
+
+    c = Completion(
+        "x", input_tokens=1000, output_tokens=100, cost_usd=0.5, latency_ms=1, reasoning_tokens=900
+    )
+    reported = Variant(name="a", model="m", prompt="p")
+    priced = Variant(
+        name="b", model="m", prompt="p", input_price_per_mtok=1.5, output_price_per_mtok=9.0
+    )
+    assert price(reported, c) == 0.5
+    assert price(priced, c) == pytest.approx((1000 * 1.5 + 1000 * 9.0) / 1e6)
