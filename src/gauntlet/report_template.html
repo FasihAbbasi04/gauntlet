@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gauntlet run report</title>
+<meta name="claude:search" content="A Gauntlet evaluation report comparing LLM prompt and model variants on a test suite. It shows pass rates with confidence intervals, a quality versus cost chart, latency, results by tag, failures and every test case with the model's answer. Similar to an LLM eval dashboard or benchmark scorecard.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111418,#e9edf2);--mute:light-dark(#5b6470,#9aa4b1);
+--line:light-dark(#e3e6ea,#262c35);--panel:light-dark(#f5f6f8,#151a21);
+--red:#e6261f;--blue:light-dark(#0a5cff,#4d8bff);--amber:#ffb400;--green:light-dark(#00a05a,#21c27a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(30px,4.6vw,48px);line-height:1.05;margin:0 0 12px;max-width:22ch}
+h2{font-weight:800;font-size:26px;line-height:1.15;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+code{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--panel);padding:12px 14px;border-radius:8px;margin:0 0 10px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.scroll{overflow-x:auto}
+header.top{border-bottom:6px solid var(--blue)}
+.brand{display:flex;gap:10px;align-items:center;font-weight:800;font-size:18px;margin-bottom:22px}
+.brand svg{flex:none}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:start}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px;margin-top:22px}
+.fig b{display:block;font-size:34px;font-weight:800;line-height:1.05}
+.fig span{font-size:14px;color:var(--mute)}
+.chart{background:var(--panel);border-radius:14px;padding:14px 14px 6px}
+.chart svg{display:block;width:100%;height:340px;overflow:visible}
+.chart text{font:13px Figtree,system-ui,sans-serif;fill:var(--mute)}
+.chart .lab{fill:var(--ink);font-weight:600}
+.legend{font-size:14px;color:var(--mute);padding:6px 4px 8px}
+.vars{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:18px}
+.var{border-top:6px solid var(--c);padding-top:12px}
+.var h3{margin:0;font-size:20px;font-weight:800}
+.var .model{font-size:14px;color:var(--mute);margin-bottom:10px}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6.5em;gap:8px;align-items:center;font-size:14px;margin:7px 0}
+.row .v{text-align:right;font-variant-numeric:tabular-nums}
+.track{position:relative;height:12px;background:var(--line);border-radius:6px}
+.fill{position:absolute;inset:0 auto 0 0;background:var(--c);border-radius:6px}
+.ci{position:absolute;top:-3px;bottom:-3px;border-left:2px solid var(--ink);border-right:2px solid var(--ink);opacity:.55}
+.tag{display:inline-block;font-size:13px;padding:1px 9px;border-radius:99px;background:var(--panel);border:1px solid var(--line);margin:0 4px 4px 0}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.heat td.cell{text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+.fail{color:var(--red);font-weight:600}.ok{color:var(--green);font-weight:600}
+.controls{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+select,input[type=search]{font:16px Figtree,system-ui,sans-serif;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+input[type=search]{flex:1 1 220px}
+select:focus-visible,input:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+details.case{border-bottom:1px solid var(--line)}
+details.case summary{cursor:pointer;display:grid;grid-template-columns:1.2em minmax(0,1.3fr) minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 4px;min-height:44px;list-style:none}
+details.case summary::-webkit-details-marker{display:none}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--green)}
+.dot.bad{background:var(--red)}
+.case .body{padding:2px 4px 16px 26px}
+.answer{white-space:pre-wrap;background:var(--panel);border-radius:8px;padding:12px 14px;margin:6px 0 10px;font-size:15px}
+.checks{margin:0;padding:0;list-style:none;font-size:14px}
+.checks li{margin:3px 0}
+.foot{border-top:6px solid var(--amber)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:22px}
+button.copy{font:600 14px Figtree,system-ui,sans-serif;min-height:36px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;margin-bottom:6px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}
+details.case summary{grid-template-columns:1.2em minmax(0,1fr) auto}details.case summary .tv{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top">
+  <div class="wrap">
+    <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="2" width="24" height="24" rx="6" fill="var(--blue)"/><path d="M8 15l4 4 8-10" stroke="#fff" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Gauntlet</div>
+    <div class="hero">
+      <div>
+        <h1 id="headline">Run report</h1>
+        <p id="sub" class="mute"></p>
+        <div class="figs" id="figs"></div>
+      </div>
+      <figure class="chart" style="margin:0">
+        <svg id="scatter" role="img" aria-label="Pass rate against cost per 1,000 requests for each variant"></svg>
+        <figcaption class="legend">Pass rate (with 95% interval) against cost per 1,000 requests. Up and to the left is better; ringed variants are on the cost-quality frontier.</figcaption>
+      </figure>
+    </div>
+  </div>
+</header>
+
+<section class="band" id="variants">
+  <div class="wrap">
+    <h2>Each variant at a glance</h2>
+    <p class="mute">Bars share one scale per row, so the variants can be read against each other.</p>
+    <div class="vars" id="varcards"></div>
+  </div>
+</section>
+
+<section class="band" id="tags" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Where each variant fails, by tag</h2>
+    <p class="mute">Test cases carry tags such as billing or security, so a drop shows up in the area it hits.</p>
+    <div class="scroll"><table class="heat" id="heat"></table></div>
+  </div>
+</section>
+
+<section class="band" id="cases">
+  <div class="wrap">
+    <h2 id="caseshead">Every test case</h2>
+    <p class="mute">Open a case to read the prompt, the model's answer and each check.</p>
+    <div class="controls">
+      <select id="fvar" aria-label="Variant"></select>
+      <select id="fres" aria-label="Result"><option value="all">All results</option><option value="fail">Failed only</option><option value="pass">Passed only</option></select>
+      <input id="fq" type="search" placeholder="Search prompts and answers" aria-label="Search prompts and answers">
+    </div>
+    <p id="count" class="small mute"></p>
+    <div id="list"></div>
+  </div>
+</section>
+
+<footer class="band foot">
+  <div class="wrap">
+    <h2>Run it yourself</h2>
+    <p class="mute">Windows PowerShell, from a folder where you want the project. Needs Python 3.11 or newer and Git.</p>
+    <div class="steps">
+      <div>
+        <p><b>1. Install</b></p>
+        <button class="copy" data-for="c1">Copy</button>
+        <pre id="c1">git clone https://github.com/FasihAbbasi04/gauntlet
+cd gauntlet
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"</pre>
+      </div>
+      <div>
+        <p><b>2. Run on Gemini and open the report</b></p>
+        <button class="copy" data-for="c2">Copy</button>
+        <pre id="c2">$env:GEMINI_API_KEY = "paste-your-key"
+gauntlet run examples/support-bot/gemini.yaml --out runs/today.json
+gauntlet report runs/today.json --open</pre>
+      </div>
+      <div>
+        <p><b>No key? Try it offline</b></p>
+        <button class="copy" data-for="c3">Copy</button>
+        <pre id="c3">gauntlet run examples/support-bot/gemini.yaml --offline --out runs/demo.json
+gauntlet report runs/demo.json --open</pre>
+      </div>
+    </div>
+    <p class="small mute" id="meta"></p>
+  </div>
+</footer>
+
+<script id="gauntlet-data" type="application/json">/*__GAUNTLET_DATA__*/</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('gauntlet-data').textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct = x => Math.round(x * 100) + '%';
+const money = x => x >= 1 ? '$' + x.toFixed(2) : x >= 0.01 ? '$' + x.toFixed(3) : '$' + x.toFixed(4);
+const secs = ms => ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms';
+const COLORS = ['var(--blue)', 'var(--red)', 'var(--amber)', 'var(--green)', '#7a4cff', '#00a3c4'];
+const S = D.summary.map((s, i) => ({...s, color: COLORS[i % COLORS.length]}));
+const byName = Object.fromEntries(S.map(s => [s.variant, s]));
+
+// Headline: the finding, computed from the run.
+{
+  const best = [...S].sort((a, b) => b.pass_rate - a.pass_rate || a.cost_per_1k_requests - b.cost_per_1k_requests)[0];
+  const cheap = [...S].sort((a, b) => a.cost_per_1k_requests - b.cost_per_1k_requests)[0];
+  const fast = [...S].sort((a, b) => a.latency_p95_ms - b.latency_p95_ms)[0];
+  let h;
+  if (cheap !== best && cheap.pass_rate < best.pass_rate) {
+    const save = 1 - cheap.cost_per_1k_requests / best.cost_per_1k_requests;
+    h = `${cheap.variant} is ${pct(save)} cheaper than ${best.variant} but passes ${pct(cheap.pass_rate)} of cases, not ${pct(best.pass_rate)}`;
+  } else {
+    h = `${best.variant} passes ${pct(best.pass_rate)} of cases at ${money(best.cost_per_1k_requests)} per 1,000 requests`;
+  }
+  $('headline').textContent = h;
+  const nCases = new Set(D.results.map(r => r.test_id)).size;
+  $('sub').textContent = `${D.description || 'Gauntlet run'}. ${S.length} variants × ${nCases} test cases, run ${D.started_at.replace('T', ' ').replace('+00:00', ' UTC')}.`;
+  const failures = D.results.filter(r => !r.passed).length;
+  const figs = [
+    [pct(best.pass_rate), `best pass rate (${best.variant})`],
+    [money(cheap.cost_per_1k_requests), `lowest cost per 1,000 requests (${cheap.variant})`],
+    [secs(fast.latency_p95_ms), `fastest p95 latency (${fast.variant})`],
+    [String(failures), `failed cases out of ${D.results.length}`],
+  ];
+  $('figs').innerHTML = figs.map(([b, s]) => `<div class="fig"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+  $('meta').textContent = `Gauntlet ${D.gauntlet_version} · run took ${D.duration_s.toFixed(0)} s · spent ${money(D.spent_usd)} on new calls (cached answers are free).`;
+}
+
+// Quality vs cost scatter, drawn at the SVG's own width.
+const svg = $('scatter');
+function draw() {
+  const W = svg.clientWidth, H = svg.clientHeight, m = {l: 48, r: 24, t: 16, b: 40};
+  const xs = S.map(s => s.cost_per_1k_requests), maxX = Math.max(...xs) * 1.15 || 1;
+  const minY = Math.max(0, Math.floor((Math.min(...S.map(s => s.pass_rate_ci[0])) - 0.05) * 10) / 10);
+  const X = v => m.l + (v / maxX) * (W - m.l - m.r);
+  const Y = v => m.t + (1 - (v - minY) / (1 - minY)) * (H - m.t - m.b);
+  let g = '';
+  for (let v = minY; v <= 1.0001; v += 0.1) {
+    g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${pct(v)}</text>`;
+  }
+  for (let i = 0; i <= 4; i++) {
+    const v = maxX * i / 4;
+    g += `<text x="${X(v)}" y="${H - m.b + 20}" text-anchor="middle">${i ? money(v) : '$0'}</text>`;
+  }
+  g += `<text x="${W - m.r}" y="${H - 4}" text-anchor="end">cost per 1,000 requests →</text>`;
+  const front = S.filter(s => s.on_frontier).sort((a, b) => a.cost_per_1k_requests - b.cost_per_1k_requests);
+  if (front.length > 1) g += `<polyline fill="none" stroke="var(--ink)" stroke-opacity=".35" stroke-width="2" stroke-dasharray="5 5" points="${front.map(s => `${X(s.cost_per_1k_requests)},${Y(s.pass_rate)}`).join(' ')}"/>`;
+  for (const s of S) {
+    const x = X(s.cost_per_1k_requests), y = Y(s.pass_rate);
+    g += `<line x1="${x}" x2="${x}" y1="${Y(s.pass_rate_ci[0])}" y2="${Y(s.pass_rate_ci[1])}" stroke="${s.color}" stroke-width="3" stroke-linecap="round" opacity=".55"/>`;
+    if (s.on_frontier) g += `<circle cx="${x}" cy="${y}" r="13" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    g += `<circle cx="${x}" cy="${y}" r="8" fill="${s.color}"/>`;
+  }
+  svg.innerHTML = g;
+  // Labels: try right, left, below, above each point; keep the first spot that overlaps nothing.
+  const boxes = [];
+  const hit = b => b.x < 0 || b.x + b.width > W || b.y < 0 || b.y + b.height > H ||
+    boxes.some(o => b.x < o.x + o.width + 4 && o.x < b.x + b.width + 4 && b.y < o.y + o.height && o.y < b.y + b.height);
+  for (const s of S) {
+    const x = X(s.cost_per_1k_requests), y = Y(s.pass_rate);
+    const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    t.setAttribute('class', 'lab');
+    t.textContent = s.variant;
+    svg.appendChild(t);
+    const spots = [[x + 17, y + 4, 'start'], [x - 17, y + 4, 'end'], [x, y + 30, 'middle'], [x, y - 20, 'middle'], [x, y + 48, 'middle'], [x, y - 38, 'middle']];
+    for (const [lx, ly, a] of spots) {
+      t.setAttribute('x', lx); t.setAttribute('y', ly); t.setAttribute('text-anchor', a);
+      if (!hit(t.getBBox())) break;
+    }
+    boxes.push(t.getBBox());
+  }
+}
+
+const ro = new ResizeObserver(draw);
+ro.observe(svg);
+
+// Variant cards with comparable bars.
+{
+  const maxCost = Math.max(...S.map(s => s.cost_per_1k_requests)) || 1;
+  const maxLat = Math.max(...S.map(s => s.latency_p95_ms)) || 1;
+  const maxTok = Math.max(...S.map(s => s.avg_output_tokens)) || 1;
+  $('varcards').innerHTML = S.map(s => `
+    <div class="var" style="--c:${s.color}">
+      <h3>${esc(s.variant)}${s.on_frontier ? ' <span class="tag">on frontier</span>' : ''}</h3>
+      <div class="model">${esc(s.model)}</div>
+      <div class="row"><span>Pass rate</span><div class="track"><div class="fill" style="width:${s.pass_rate * 100}%"></div><div class="ci" style="left:${s.pass_rate_ci[0] * 100}%;width:${(s.pass_rate_ci[1] - s.pass_rate_ci[0]) * 100}%"></div></div><span class="v">${pct(s.pass_rate)} · ${s.passed}/${s.n}</span></div>
+      <div class="row"><span>$ / 1K req</span><div class="track"><div class="fill" style="width:${s.cost_per_1k_requests / maxCost * 100}%"></div></div><span class="v">${money(s.cost_per_1k_requests)}</span></div>
+      <div class="row"><span>p95 latency</span><div class="track"><div class="fill" style="width:${s.latency_p95_ms / maxLat * 100}%"></div></div><span class="v">${secs(s.latency_p95_ms)}</span></div>
+      <div class="row"><span>p50 latency</span><div class="track"><div class="fill" style="width:${s.latency_p50_ms / maxLat * 100}%"></div></div><span class="v">${secs(s.latency_p50_ms)}</span></div>
+      <div class="row"><span>Answer length</span><div class="track"><div class="fill" style="width:${s.avg_output_tokens / maxTok * 100}%"></div></div><span class="v">${Math.round(s.avg_output_tokens)} tok</span></div>
+      ${s.errors ? `<p class="fail small">${s.errors} calls errored</p>` : ''}
+    </div>`).join('');
+}
+
+// Tag heatmap.
+{
+  const tags = [...new Set((D.tags || []).map(t => t.tag))];
+  const cell = {};
+  for (const t of D.tags || []) cell[t.tag + '|' + t.variant] = t;
+  const shade = r => r >= 0.999 ? 'transparent' : `color-mix(in srgb, var(--red) ${Math.round((1 - r) * 70 + 15)}%, transparent)`;
+  $('heat').innerHTML = `<thead><tr><th>Tag</th>${S.map(s => `<th style="text-align:center">${esc(s.variant)}</th>`).join('')}</tr></thead><tbody>` +
+    tags.map(tag => `<tr><td>${esc(tag)}</td>${S.map(s => {
+      const c = cell[tag + '|' + s.variant];
+      return c ? `<td class="cell" style="background:${shade(c.pass_rate)}">${pct(c.pass_rate)} <span class="mute small">${c.passed}/${c.n}</span></td>` : '<td class="cell mute">-</td>';
+    }).join('')}</tr>`).join('') + '</tbody>';
+}
+
+// Case explorer.
+{
+  $('fvar').innerHTML = '<option value="all">All variants</option>' + S.map(s => `<option value="${esc(s.variant)}">${esc(s.variant)}</option>`).join('');
+  const failed = D.results.filter(r => !r.passed).length;
+  if (failed) $('fres').value = 'fail';
+  const render = () => {
+    const v = $('fvar').value, f = $('fres').value, q = $('fq').value.trim().toLowerCase();
+    const rows = D.results.filter(r =>
+      (v === 'all' || r.variant === v) &&
+      (f === 'all' || (f === 'fail') === !r.passed) &&
+      (!q || (r.prompt + ' ' + r.output + ' ' + r.test_id).toLowerCase().includes(q)));
+    rows.sort((a, b) => a.passed - b.passed || a.test_id.localeCompare(b.test_id));
+    $('count').textContent = `${rows.length} of ${D.results.length} results`;
+    $('list').innerHTML = rows.map(r => {
+      const why = r.error || r.checks.filter(c => !c.passed).map(c => `${c.check}: ${c.detail}`).join('; ');
+      return `<details class="case">
+        <summary><span class="dot${r.passed ? '' : ' bad'}" aria-label="${r.passed ? 'passed' : 'failed'}"></span>
+          <span><b>${esc(r.test_id)}</b> ${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</span>
+          <span class="tv" style="color:${byName[r.variant]?.color}">${esc(r.variant)}</span>
+          <span class="small ${r.passed ? 'ok' : 'fail'}">${r.passed ? 'pass' : 'fail'}</span></summary>
+        <div class="body">
+          ${why ? `<p class="fail small">${esc(why)}</p>` : ''}
+          <p class="small mute">Prompt · ${esc(r.variant)}</p><div class="answer">${esc(r.prompt)}</div>
+          <p class="small mute">Answer · ${r.output_tokens} tokens${r.reasoning_tokens ? ` + ${r.reasoning_tokens} thinking` : ''} · ${secs(r.latency_ms)} · ${money(r.cost_usd)}</p>
+          <div class="answer">${esc(r.output || '(no answer)')}</div>
+          <ul class="checks">${r.checks.map(c => `<li class="${c.passed ? 'ok' : 'fail'}">${c.passed ? '✓' : '✗'} <span style="color:var(--ink);font-weight:400">${esc(c.check)}</span>${c.detail ? ` <span class="mute">(${esc(c.detail)})</span>` : ''}</li>`).join('')}</ul>
+        </div></details>`;
+    }).join('');
+  };
+  for (const id of ['fvar', 'fres', 'fq']) $(id).addEventListener('input', render);
+  render();
+  addEventListener('claude:export', e => e.detail.setRows('#list', D.results.map(r => ({
+    Variant: r.variant, Test: r.test_id, Result: r.passed ? 'pass' : 'fail', Prompt: r.prompt, Answer: r.output,
+    'Cost USD': r.cost_usd, 'Latency ms': Math.round(r.latency_ms)}))));
+}
+
+for (const b of document.querySelectorAll('button.copy')) {
+  b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($(b.dataset.for).textContent); b.textContent = 'Copied'; }
+    catch { b.textContent = 'Select and copy'; }
+    setTimeout(() => (b.textContent = 'Copy'), 1500);
+  });
+}
+}
+</script>
+</body>
+</html>

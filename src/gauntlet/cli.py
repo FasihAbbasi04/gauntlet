@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import webbrowser
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -17,7 +18,7 @@ from gauntlet.config import load_config
 from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
 from gauntlet.history import HistoryStore
 from gauntlet.providers import EchoProvider, Provider, ProviderError, ProviderRouter
-from gauntlet.report import compare, load_run, to_dict, write_run
+from gauntlet.report import compare, load_run, render_html, to_dict, write_run
 from gauntlet.runner import run as run_eval
 
 app = typer.Typer(add_completion=False, help="Evaluate and red-team LLM prompts and models.")
@@ -259,6 +260,32 @@ def compare_cmd(
     worst = min(diff["pass_rate_delta"].values(), default=0.0)
     if (fail_on_regression and diff["regressions"]) or -worst > max_drop:
         raise typer.Exit(1)
+
+
+@app.command("report")
+def report_cmd(
+    run_file: Annotated[
+        str, typer.Argument(help="A run.json path, or @latest / @baseline / @<id>.")
+    ],
+    out: Annotated[
+        Path | None, typer.Option(help="HTML file to write (default: next to the run file).")
+    ] = None,
+    open_: Annotated[bool, typer.Option("--open", help="Open the report in a browser.")] = False,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+) -> None:
+    """Write a self-contained HTML report for a run."""
+    data = _load_ref(run_file, history_path)
+    if out is None:
+        out = (
+            Path("runs/report.html")
+            if run_file.startswith("@")
+            else Path(run_file).with_suffix(".html")
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_html(data), encoding="utf-8")
+    console.print(f"Wrote [bold]{out}[/bold].")
+    if open_:
+        webbrowser.open(out.resolve().as_uri())
 
 
 @app.command("history")

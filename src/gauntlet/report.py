@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -87,3 +88,14 @@ def compare(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]
         "regressions": [{"variant": v, "test_id": t} for v, t in regressions],
         "fixes": [{"variant": v, "test_id": t} for v, t in fixes],
     }
+
+
+_PLACEHOLDER = "/*__GAUNTLET_DATA__*/"
+
+
+def render_html(data: dict[str, Any]) -> str:
+    """A self-contained HTML report: the template with the run's JSON inlined."""
+    template = files("gauntlet").joinpath("report_template.html").read_text(encoding="utf-8")
+    # Escape "<" so model output can never close the <script> tag that holds the data.
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    return template.replace(_PLACEHOLDER, payload)

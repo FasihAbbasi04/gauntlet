@@ -31,6 +31,7 @@ gauntlet run examples/support-bot/gauntlet.yaml --offline
 # Real models through Gemini (free tier works)...
 export GEMINI_API_KEY=...
 gauntlet run examples/support-bot/gemini.yaml --out runs/today.json
+gauntlet report runs/today.json --open    # self-contained HTML report
 
 # ...or through OpenRouter (one key, many providers)
 export OPENROUTER_API_KEY=...
@@ -44,6 +45,9 @@ gauntlet baseline 1
 gauntlet compare @baseline @latest --fail-on-regression
 gauntlet compare runs/old.json runs/new.json --max-drop 0.05   # files work too
 ```
+
+On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` and set the key with
+`$env:GEMINI_API_KEY = "..."`.
 
 Each variant names its `provider` (`openrouter` or `gemini`) and model id. OpenRouter reports
 the exact cost of each call; for Gemini, set `input_price_per_mtok` and `output_price_per_mtok`
@@ -108,7 +112,7 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 | 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Next |
 | (extra) Gemini provider | Gemini via its OpenAI-compatible API, per-variant pricing, thinking-token billing | Done |
 | 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
-| 5. Report UI | Static React report: summary, quality-vs-cost chart, failures, red-team grid; live demo | Planned |
+| 5. Report UI | `gauntlet report`: one self-contained HTML file with the quality-vs-cost chart, per-variant bars, tag heatmap and a searchable case explorer (done early); red-team grid and hosted demo to come | In progress |
 | 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |
 
 ## How it compares

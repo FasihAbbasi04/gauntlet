@@ -92,3 +92,17 @@ def test_history_baseline_and_compare_by_reference(tmp_path: Path) -> None:
     assert missing.exit_code == 2
     assert runner.invoke(app, ["baseline", "99", "--history-path", hist]).exit_code == 2
     assert runner.invoke(app, ["baseline", "2", "--history-path", hist]).exit_code == 0
+
+
+def test_report_writes_self_contained_html_and_escapes_output(tmp_path: Path) -> None:
+    run_json = tmp_path / "run.json"
+    runner.invoke(app, ["run", str(EXAMPLE), "--offline", "--out", str(run_json), "--no-history"])
+    data = json.loads(run_json.read_text())
+    data["results"][0]["output"] = "</script><script>alert(1)</script>"
+    run_json.write_text(json.dumps(data))
+    res = runner.invoke(app, ["report", str(run_json)])
+    assert res.exit_code == 0, res.output
+    html = (tmp_path / "run.html").read_text()
+    assert "/*__GAUNTLET_DATA__*/" not in html
+    assert "</script><script>alert(1)" not in html
+    assert html.count("</script>") == html.count("<script")
