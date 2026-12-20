@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import webbrowser
 from pathlib import Path
 from typing import Annotated, Any
@@ -14,6 +15,14 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, T
 from rich.table import Table
 
 from gauntlet.cache import ResponseCache
+from gauntlet.calibration import (
+    Calibration,
+    calibrate,
+    export_labelset,
+    load_labels,
+    to_json,
+    to_markdown,
+)
 from gauntlet.config import load_config
 from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
 from gauntlet.history import HistoryStore
@@ -286,6 +295,90 @@ def report_cmd(
     console.print(f"Wrote [bold]{out}[/bold].")
     if open_:
         webbrowser.open(out.resolve().as_uri())
+
+
+@app.command("labelset")
+def labelset_cmd(
+    run_file: Annotated[str, typer.Argument(help="A run.json path, or @latest / @<id>.")],
+    config: Annotated[Path, typer.Option(help="The config whose test cases hold the rubrics.")],
+    out: Annotated[Path, typer.Option(help="Label-set JSON to write.")] = Path(
+        "labels/labelset.json"
+    ),
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+) -> None:
+    """Export a run's answers, with rubrics, for a person to label pass or fail."""
+    cfg = load_config(config)
+    rubrics = {t.id: t.rubric for t in cfg.tests if t.rubric}
+    items = export_labelset(_load_ref(run_file, history_path), rubrics)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    console.print(f"Wrote {len(items)} items to [bold]{out}[/bold].")
+
+
+@app.command("calibrate")
+def calibrate_cmd(
+    labels: Annotated[Path, typer.Argument(help="Labelled items (human: pass or fail).")],
+    config: Annotated[Path, typer.Option(help="Config whose `judge:` block to calibrate.")],
+    out: Annotated[Path, typer.Option(help="Markdown report to write.")] = Path(
+        "docs/judge-calibration.md"
+    ),
+    offline: Annotated[bool, typer.Option(help="Use the offline echo provider.")] = False,
+    cache_path: Annotated[Path, typer.Option("--cache", help="Response cache file.")] = Path(
+        ".gauntlet/cache.sqlite"
+    ),
+) -> None:
+    """Grade human-labelled answers with the judge and report how far it agrees."""
+    cfg = load_config(config)
+    if cfg.judge is None:
+        console.print("[red]That config has no `judge:` block.[/red]")
+        raise typer.Exit(2)
+    items = load_labels(labels)
+    if not items:
+        console.print("[red]No labelled items (human: pass/fail) in that file.[/red]")
+        raise typer.Exit(2)
+    provider: Provider | ProviderRouter = EchoProvider() if offline else ProviderRouter()
+    if isinstance(provider, ProviderRouter):
+        try:
+            provider.get(cfg.judge.provider)
+        except ProviderError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(2) from exc
+    cache = None if offline else ResponseCache(cache_path)
+    judge = cfg.judge
+
+    async def go() -> Calibration:
+        try:
+            with Progress(
+                TextColumn("Judging"),
+                BarColumn(),
+                MofNCompleteColumn(),
+                TimeElapsedColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task = progress.add_task("judge", total=len(items))
+                return await calibrate(
+                    items,
+                    judge,
+                    provider,
+                    cache,
+                    cfg.concurrency,
+                    lambda: progress.advance(task),
+                )
+        finally:
+            await provider.aclose()
+
+    result = asyncio.run(go())
+    if cache:
+        cache.close()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(to_markdown(result), encoding="utf-8")
+    out.with_suffix(".json").write_text(to_json(result), encoding="utf-8")
+    console.print(
+        f"Judge agreed with you on [bold]{result.accuracy:.0%}[/bold] of {result.n} answers "
+        f"(kappa {result.cohen_kappa:.2f}); order flips {result.order_flip_rate:.0%}. "
+        f"Wrote [bold]{out}[/bold]."
+    )
 
 
 @app.command("history")

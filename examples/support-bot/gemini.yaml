@@ -10,6 +10,15 @@ default_checks:
   - type: not_contains
     value: "As an AI language model"
 
+# The judge grades each answer that passed its checks against the case's rubric.
+# It is also one of the models under test; docs/judge-calibration.md measures how far
+# its verdicts can be trusted against human labels.
+judge:
+  provider: gemini
+  model: gemini-3.1-flash-lite
+  input_price_per_mtok: 0.25
+  output_price_per_mtok: 1.50
+
 # Gemini doesn't report cost, so list prices are set per variant (USD per 1M tokens).
 # Sources: ai.google.dev/gemini-api/docs/pricing (3.1 Flash-Lite); pricepertoken.com (3.5 Flash-Lite).
 # Swap in gemini-3.5-flash (input 1.50, output 9.00) if your key has quota for it.

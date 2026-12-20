@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gauntlet.cache import ResponseCache, cache_key
-from gauntlet.config import RunConfig, TestCase, Variant
+from gauntlet.config import ModelSpec, RunConfig, TestCase, Variant
+from gauntlet.judge import judge_check_name, judge_messages, parse_verdict
 from gauntlet.providers import Completion, Provider, ProviderError, ProviderRouter
 from gauntlet.scorers import CheckResult, run_check
 
@@ -46,6 +47,8 @@ class CaseResult:
     output_tokens: int = 0
     reasoning_tokens: int = 0
     cost_usd: float = 0.0
+    judge_cost_usd: float = 0.0
+    judge_reason: str = ""
     latency_ms: float = 0.0
     cached: bool = False
     error: str | None = None
@@ -78,7 +81,7 @@ class _Budget:
         return True
 
 
-def price(variant: Variant, c: Completion) -> float:
+def price(variant: ModelSpec, c: Completion) -> float:
     """Cost of a call: the provider's reported cost, or the variant's prices if it sets them."""
     if variant.input_price_per_mtok is None and variant.output_price_per_mtok is None:
         return c.cost_usd
@@ -112,32 +115,11 @@ async def _run_one(
         return result
 
     messages = _messages(variant, result.prompt)
-    key = cache_key(
-        variant.model, messages, variant.temperature, variant.max_tokens, variant.provider
-    )
-    completion: Completion | None = cache.get(key) if cache else None
-    if completion is not None:
-        result.cached = True
-    else:
-        async with sem:
-            if not budget.allow():
-                result.error = "skipped: cost budget reached"
-                return result
-            try:
-                p = (
-                    provider.get(variant.provider)
-                    if isinstance(provider, ProviderRouter)
-                    else provider
-                )
-                completion = await p.complete(
-                    variant.model, messages, variant.temperature, variant.max_tokens
-                )
-            except ProviderError as exc:
-                result.error = f"provider error: {exc}"
-                return result
-            budget.spent += price(variant, completion)
-            if cache:
-                cache.put(key, completion)
+    completion, cached, error = await call_model(variant, messages, provider, cache, budget, sem)
+    if completion is None:
+        result.error = error
+        return result
+    result.cached = cached
 
     result.output = completion.text
     result.input_tokens = completion.input_tokens
@@ -146,7 +128,49 @@ async def _run_one(
     result.cost_usd = price(variant, completion)
     result.latency_ms = completion.latency_ms
     result.checks = [run_check(c, completion.text) for c in [*config.default_checks, *test.checks]]
+
+    judge = config.judge
+    if judge and test.rubric:
+        name = judge_check_name(judge)
+        if not judge.always and not all(c.passed for c in result.checks):
+            return result  # already failed on a rule; skip the paid opinion
+        jm = judge_messages(result.prompt, completion.text, test.rubric, judge.rubric_first)
+        jc, _, jerr = await call_model(judge, jm, provider, cache, budget, sem)
+        if jc is None:
+            result.checks.append(CheckResult(name, False, f"judge error: {jerr}"))
+            return result
+        result.judge_cost_usd = price(judge, jc)
+        verdict = parse_verdict(jc.text)
+        result.judge_reason = verdict.reason
+        result.checks.append(CheckResult(name, bool(verdict.passed), verdict.reason))
     return result
+
+
+async def call_model(
+    spec: ModelSpec,
+    messages: list[dict[str, str]],
+    provider: Provider | ProviderRouter,
+    cache: ResponseCache | None,
+    budget: _Budget,
+    sem: asyncio.Semaphore,
+) -> tuple[Completion | None, bool, str]:
+    """Call a model through the cache and budget. Returns (completion, cached, error)."""
+    key = cache_key(spec.model, messages, spec.temperature, spec.max_tokens, spec.provider)
+    hit = cache.get(key) if cache else None
+    if hit is not None:
+        return hit, True, ""
+    async with sem:
+        if not budget.allow():
+            return None, False, "skipped: cost budget reached"
+        try:
+            p = provider.get(spec.provider) if isinstance(provider, ProviderRouter) else provider
+            completion = await p.complete(spec.model, messages, spec.temperature, spec.max_tokens)
+        except ProviderError as exc:
+            return None, False, f"provider error: {exc}"
+    budget.spent += price(spec, completion)
+    if cache:
+        cache.put(key, completion)
+    return completion, False, ""
 
 
 async def run(

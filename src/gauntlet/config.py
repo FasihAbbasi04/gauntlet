@@ -61,26 +61,45 @@ class TestCase(_Strict):
     checks: list[Check] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     expected: str | None = None
+    rubric: str | None = None
 
 
-class Variant(_Strict):
-    """A prompt x model combination under test."""
+class ModelSpec(_Strict):
+    """Which model to call and how it is priced."""
 
-    name: str
     model: str
-    prompt: str
     provider: Literal["openrouter", "gemini"] = "openrouter"
     input_price_per_mtok: float | None = Field(default=None, ge=0)
     output_price_per_mtok: float | None = Field(default=None, ge=0)
-    system: str | None = None
     temperature: float = 0.0
     max_tokens: int = 512
+
+
+class Variant(ModelSpec):
+    """A prompt x model combination under test."""
+
+    name: str
+    prompt: str
+    system: str | None = None
+
+
+class JudgeConfig(ModelSpec):
+    """An LLM that grades answers against each test case's rubric.
+
+    By default it only grades answers that passed every deterministic check, since a case
+    that already failed needs no paid opinion. `always` grades every answer (calibration).
+    """
+
+    max_tokens: int = 1024
+    always: bool = False
+    rubric_first: bool = True
 
 
 class RunConfig(_Strict):
     description: str = ""
     variants: list[Variant]
     tests: list[TestCase]
+    judge: JudgeConfig | None = None
     concurrency: int = 8
     max_cost_usd: float | None = None
     default_checks: list[Check] = Field(default_factory=list)
