@@ -1,0 +1,46 @@
+name: Demo site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/sample-runs/**"
+      - "src/gauntlet/report_template.html"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Render the sample runs
+        run: |
+          links=(--link "Eval=index.html" --link "Red team=redteam.html" --link "Judge calibration=https://github.com/${{ github.repository }}/blob/main/docs/judge-calibration.md" --link "GitHub=https://github.com/${{ github.repository }}")
+          gauntlet report docs/sample-runs/gemini-support-bot.json --out site/index.html "${links[@]}"
+          gauntlet report docs/sample-runs/redteam-gemini.json --out site/redteam.html "${links[@]}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
