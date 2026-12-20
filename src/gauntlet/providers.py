@@ -238,3 +238,22 @@ class EchoProvider:
 
     async def aclose(self) -> None:
         return None
+
+
+class ReplayProvider:
+    """Serves nothing: every call must be answered by the cache. For CI without an API key."""
+
+    async def complete(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+    ) -> Completion:
+        raise ProviderError(
+            f"no recorded response for {model} (replay mode); set the provider's API key "
+            "to call the model"
+        )
+
+    async def aclose(self) -> None:
+        return None

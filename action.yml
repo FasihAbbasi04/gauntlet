@@ -1,0 +1,96 @@
+name: Gauntlet LLM eval gate
+description: Run a Gauntlet eval on every pull request, comment the diff against a baseline, and fail on regressions.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  config:
+    description: Path to the gauntlet YAML config.
+    required: true
+  baseline:
+    description: Path to the baseline run.json committed in the repo.
+    required: true
+  cache:
+    description: Response cache committed in the repo. With no API key, the run replays from it.
+    default: ci/cache.sqlite
+  max-drop:
+    description: Fail if any variant's pass rate drops by more than this fraction.
+    default: "0.05"
+  fail-on-regression:
+    description: Fail if any test case goes from pass to fail.
+    default: "true"
+  comment:
+    description: Post (or update) a comment on the pull request.
+    default: "true"
+  python-version:
+    default: "3.12"
+
+outputs:
+  passed:
+    description: "'true' if the gate passed."
+    value: ${{ steps.gate.outputs.passed }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install Gauntlet
+      shell: bash
+      run: pip install --quiet "${{ github.action_path }}"
+    - name: Run the eval
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        CACHE: ${{ inputs.cache }}
+      run: |
+        mode="--replay"
+        if [ -n "${GEMINI_API_KEY:-}${OPENROUTER_API_KEY:-}" ]; then mode=""; fi
+        echo "Gauntlet mode: ${mode:-live}"
+        gauntlet run "$CONFIG" --out gauntlet/run.json --cache "$CACHE" --no-history $mode
+        gauntlet report gauntlet/run.json --out gauntlet/report.html
+    - name: Compare with the baseline
+      id: gate
+      shell: bash
+      env:
+        BASELINE: ${{ inputs.baseline }}
+        MAX_DROP: ${{ inputs.max-drop }}
+        FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+      run: |
+        flag=""
+        if [ "$FAIL_ON_REGRESSION" = "true" ]; then flag="--fail-on-regression"; fi
+        set +e
+        gauntlet compare "$BASELINE" gauntlet/run.json --max-drop "$MAX_DROP" $flag --markdown gauntlet/comment.md
+        status=$?
+        set -e
+        if [ $status -eq 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; else echo "passed=false" >> "$GITHUB_OUTPUT"; fi
+        cat gauntlet/comment.md >> "$GITHUB_STEP_SUMMARY"
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+      run: |
+        body=$(cat gauntlet/comment.md)
+        body="$body"$'\n'"<sub>Full HTML report: the gauntlet-report artifact of [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).</sub>"
+        id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | contains("<!-- gauntlet-report -->")) | .id' | head -1)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+        else
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+        fi
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: gauntlet-report
+        path: gauntlet/
+    - name: Enforce the gate
+      if: steps.gate.outputs.passed != 'true'
+      shell: bash
+      run: |
+        echo "::error::Gauntlet found regressions against the baseline. See the PR comment."
+        exit 1

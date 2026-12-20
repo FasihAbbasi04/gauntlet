@@ -27,7 +27,11 @@ def cache_key(
 
 
 class ResponseCache:
-    def __init__(self, path: str | Path) -> None:
+    """SQLite cache of responses. A `seed` cache is read on a miss, and hits are copied in,
+    so a small cache for CI can be filled from a larger local one without new calls."""
+
+    def __init__(self, path: str | Path, seed: ResponseCache | None = None) -> None:
+        self.seed = seed
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(self.path)
@@ -37,7 +41,10 @@ class ResponseCache:
     def get(self, key: str) -> Completion | None:
         row = self._db.execute("SELECT value FROM responses WHERE key = ?", (key,)).fetchone()
         if row is None:
-            return None
+            hit = self.seed.get(key) if self.seed else None
+            if hit is not None:
+                self.put(key, hit)
+            return hit
         return Completion(**json.loads(row[0]))
 
     def put(self, key: str, value: Completion) -> None:

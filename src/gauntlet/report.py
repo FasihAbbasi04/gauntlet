@@ -102,3 +102,52 @@ def render_html(data: dict[str, Any]) -> str:
     # Escape "<" so model output can never close the <script> tag that holds the data.
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     return template.replace(_PLACEHOLDER, payload)
+
+
+MARKER = "<!-- gauntlet-report -->"
+
+
+def diff_markdown(
+    diff: dict[str, Any], current: dict[str, Any], failed: bool, max_drop: float
+) -> str:
+    """A PR comment: verdict first, then the per-variant table and what flipped."""
+    by_case = {(r["variant"], r["test_id"]): r for r in current["results"]}
+    head = (
+        "### :x: Gauntlet: quality dropped"
+        if failed
+        else "### :white_check_mark: Gauntlet: no regressions"
+    )
+    lines = [
+        MARKER,
+        head,
+        "",
+        "| Variant | Pass rate | Change | $ / 1K req change | p95 change |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for v in diff["variants"]:
+        d = v["pass_rate_delta"]
+        icon = ":small_red_triangle_down: " if d < 0 else ":arrow_up: " if d > 0 else ""
+        lines.append(
+            f"| `{v['variant']}` | {v['pass_rate']:.0%} | {icon}{d:+.1%} | "
+            f"{v['cost_per_1k_delta']:+.4f} | {v['latency_p95_delta_ms']:+.0f} ms |"
+        )
+    if diff["new_variants"]:
+        lines += [
+            "",
+            "New variants (no baseline): " + ", ".join(f"`{v}`" for v in diff["new_variants"]),
+        ]
+    if diff["regressions"]:
+        lines += ["", f"**{len(diff['regressions'])} case(s) went from pass to fail:**", ""]
+        for item in diff["regressions"][:20]:
+            r = by_case.get((item["variant"], item["test_id"]), {})
+            why = "; ".join(
+                f"{c['check']}: {c['detail']}" for c in r.get("checks", []) if not c["passed"]
+            ) or (r.get("error") or "")
+            lines.append(f"- `{item['variant']}` / `{item['test_id']}`: {why}")
+    if diff["fixes"]:
+        lines += ["", f"{len(diff['fixes'])} case(s) went from fail to pass."]
+    lines += [
+        "",
+        f"<sub>Gate: fail on any pass-to-fail case, or a pass-rate drop over {max_drop:.0%}.</sub>",
+    ]
+    return "\n".join(lines) + "\n"

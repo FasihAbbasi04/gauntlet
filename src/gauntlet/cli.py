@@ -26,10 +26,16 @@ from gauntlet.calibration import (
 from gauntlet.config import load_config
 from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
 from gauntlet.history import HistoryStore
-from gauntlet.providers import EchoProvider, Provider, ProviderError, ProviderRouter
+from gauntlet.providers import (
+    EchoProvider,
+    Provider,
+    ProviderError,
+    ProviderRouter,
+    ReplayProvider,
+)
 from gauntlet.redteam import CATEGORIES, load_packs
 from gauntlet.redteam import build_config as build_redteam
-from gauntlet.report import compare, load_run, render_html, to_dict, write_run
+from gauntlet.report import compare, diff_markdown, load_run, render_html, to_dict, write_run
 from gauntlet.runner import RunResult
 from gauntlet.runner import run as run_eval
 
@@ -146,6 +152,12 @@ def run(
     set_baseline: Annotated[
         bool, typer.Option(help="Make this run the baseline that future runs compare against.")
     ] = False,
+    replay: Annotated[
+        bool, typer.Option(help="Answer only from the cache; no API key, no calls, no cost.")
+    ] = False,
+    seed_cache: Annotated[
+        Path | None, typer.Option(help="Copy hits from this cache into --cache on a miss.")
+    ] = None,
 ) -> None:
     """Run every test case against every variant and write run.json."""
     try:
@@ -156,15 +168,24 @@ def run(
     if max_cost is not None:
         cfg.max_cost_usd = max_cost
 
-    provider: Provider | ProviderRouter = EchoProvider() if offline else ProviderRouter()
-    if isinstance(provider, ProviderRouter):
+    provider: Provider | ProviderRouter
+    if offline:
+        provider = EchoProvider()
+    elif replay:
+        provider = ReplayProvider()
+    else:
+        provider = ProviderRouter()
         try:
-            for name in sorted({v.provider for v in cfg.variants}):
+            names = {v.provider for v in cfg.variants} | (
+                {cfg.judge.provider} if cfg.judge else set()
+            )
+            for name in sorted(names):
                 provider.get(name)  # fail fast on a missing key, before any call is made
         except ProviderError as exc:
             console.print(f"[red]{exc}[/red]. Set it, or pass --offline to try without a key.")
             raise typer.Exit(2) from exc
-    cache = None if no_cache or offline else ResponseCache(cache_path)
+    seed = ResponseCache(seed_cache) if seed_cache else None
+    cache = None if no_cache or offline else ResponseCache(cache_path, seed=seed)
 
     n_calls = len(cfg.variants) * len(cfg.tests)
     progress = Progress(
@@ -241,9 +262,18 @@ def compare_cmd(
         float, typer.Option(help="Exit 1 if any variant's pass rate drops more than this (0-1).")
     ] = 1.0,
     history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+    markdown: Annotated[
+        Path | None, typer.Option(help="Also write the diff as Markdown (for a PR comment).")
+    ] = None,
 ) -> None:
     """Diff two runs: pass rate, cost and latency changes, and cases that flipped."""
-    diff = compare(_load_ref(baseline, history_path), _load_ref(current, history_path))
+    base_data, cur_data = _load_ref(baseline, history_path), _load_ref(current, history_path)
+    diff = compare(base_data, cur_data)
+    worst = min(diff["pass_rate_delta"].values(), default=0.0)
+    failed = (fail_on_regression and bool(diff["regressions"])) or -worst > max_drop
+    if markdown is not None:
+        markdown.parent.mkdir(parents=True, exist_ok=True)
+        markdown.write_text(diff_markdown(diff, cur_data, failed, max_drop), encoding="utf-8")
     t = Table(title="Change vs baseline")
     t.add_column("Variant")
     t.add_column("Pass rate", justify="right")
@@ -269,8 +299,7 @@ def compare_cmd(
             console.print(f"[{colour}]{label} ({len(items)}):[/{colour}]")
             for item in items:
                 console.print(f"  {item['variant']} / {item['test_id']}")
-    worst = min(diff["pass_rate_delta"].values(), default=0.0)
-    if (fail_on_regression and diff["regressions"]) or -worst > max_drop:
+    if failed:
         raise typer.Exit(1)
 
 
@@ -284,6 +313,10 @@ def report_cmd(
     ] = None,
     open_: Annotated[bool, typer.Option("--open", help="Open the report in a browser.")] = False,
     history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+    link: Annotated[
+        list[str] | None,
+        typer.Option(help='Nav link to another report, "Label=file.html"; repeatable.'),
+    ] = None,
 ) -> None:
     """Write a self-contained HTML report for a run."""
     data = _load_ref(run_file, history_path)
@@ -293,6 +326,11 @@ def report_cmd(
             if run_file.startswith("@")
             else Path(run_file).with_suffix(".html")
         )
+    if link:
+        data["links"] = [
+            {"label": lab, "href": href, "current": href == out.name}
+            for lab, _, href in (item.partition("=") for item in link)
+        ]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_html(data), encoding="utf-8")
     console.print(f"Wrote [bold]{out}[/bold].")
@@ -356,10 +394,15 @@ def redteam_cmd(
                 transient=True,
             ) as progress:
                 task = progress.add_task("attack", total=total)
-                return [
-                    await run_eval(cfg, provider, cache, lambda _r: progress.advance(task))
-                    for _, cfg in plans
-                ]
+                # Variants run side by side: different models have separate rate limits.
+                return list(
+                    await asyncio.gather(
+                        *(
+                            run_eval(cfg, provider, cache, lambda _r: progress.advance(task))
+                            for _, cfg in plans
+                        )
+                    )
+                )
         finally:
             await provider.aclose()
 

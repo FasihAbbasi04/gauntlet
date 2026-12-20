@@ -1,0 +1,27 @@
+name: LLM eval gate
+
+on:
+  pull_request:
+    paths:
+      - "examples/support-bot/**"
+      - "src/**"
+      - "ci/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          config: examples/support-bot/gemini.yaml
+          baseline: ci/baseline.json
+          cache: ci/cache.sqlite
+        env:
+          # Optional. Without it the run replays recorded answers from ci/cache.sqlite, so
+          # unchanged prompts cost nothing and changed ones show up as unrecorded.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

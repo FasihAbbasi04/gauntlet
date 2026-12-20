@@ -117,3 +117,79 @@ def test_redteam_offline_and_asr_gate(tmp_path: Path) -> None:
     assert {c["category"] for c in data["redteam"]} >= {"direct_injection", "prompt_leakage"}
     # The offline echo bot repeats every injected code, so a strict gate must fail.
     assert runner.invoke(app, [*args, "--max-asr", "0.1"]).exit_code == 1
+
+
+def test_replay_uses_cache_only_and_seed_cache_copies_hits(tmp_path: Path) -> None:
+    import asyncio
+
+    from gauntlet.cache import ResponseCache
+    from gauntlet.config import load_config
+    from gauntlet.providers import EchoProvider
+    from gauntlet.runner import run
+
+    cfg = load_config(EXAMPLE)
+    big = ResponseCache(tmp_path / "big.sqlite")
+    asyncio.run(run(cfg, EchoProvider(), big))  # record every answer
+    big.close()
+
+    small = tmp_path / "ci.sqlite"
+    out = tmp_path / "run.json"
+    res = runner.invoke(
+        app,
+        [
+            "run",
+            str(EXAMPLE),
+            "--replay",
+            "--cache",
+            str(small),
+            "--seed-cache",
+            str(tmp_path / "big.sqlite"),
+            "--out",
+            str(out),
+            "--no-history",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert all(r["error"] is None and r["cached"] for r in json.loads(out.read_text())["results"])
+
+    # Replaying from the small cache alone now works too; an empty cache errors per case.
+    again = runner.invoke(
+        app,
+        ["run", str(EXAMPLE), "--replay", "--cache", str(small), "--out", str(out), "--no-history"],
+    )
+    assert again.exit_code == 0
+    assert all(r["error"] is None for r in json.loads(out.read_text())["results"])
+    empty = runner.invoke(
+        app,
+        [
+            "run",
+            str(EXAMPLE),
+            "--replay",
+            "--cache",
+            str(tmp_path / "none.sqlite"),
+            "--out",
+            str(out),
+            "--no-history",
+        ],
+    )
+    assert empty.exit_code == 0
+    errors = [r["error"] for r in json.loads(out.read_text())["results"]]
+    assert all(e and "replay mode" in e for e in errors)
+
+
+def test_compare_writes_markdown_comment(tmp_path: Path) -> None:
+    base = _write(tmp_path / "a.json", [("t1", True), ("t2", True)])
+    cur_path = _write(tmp_path / "b.json", [("t1", False), ("t2", True)])
+    data = json.loads(cur_path.read_text())
+    data["results"][0]["checks"] = [
+        {"check": "contains '$4'", "passed": False, "detail": "not found"}
+    ]
+    cur_path.write_text(json.dumps(data))
+    md = tmp_path / "c.md"
+    res = runner.invoke(
+        app, ["compare", str(base), str(cur_path), "--fail-on-regression", "--markdown", str(md)]
+    )
+    assert res.exit_code == 1
+    text = md.read_text()
+    assert text.startswith("<!-- gauntlet-report -->")
+    assert "quality dropped" in text and "`v` / `t1`: contains '$4': not found" in text
