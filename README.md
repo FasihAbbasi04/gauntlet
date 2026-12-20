@@ -109,7 +109,7 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 | --- | --- | --- |
 | 1. Core runner | Config, OpenRouter client, cache, deterministic checks, cost/latency, CLI | Done |
 | 2. Comparison | Run history in SQLite, baselines, per-tag results, cost-quality frontier, cost/latency diffs | Done |
-| 3. LLM judge + calibration | Rubric judge, 100 human labels, agreement and Cohen's kappa, position-bias check | Next |
+| 3. LLM judge + calibration | Rubric judge (built), `gauntlet labelset` + `gauntlet calibrate` (built), 100 human labels (in progress) | In progress |
 | (extra) Gemini provider | Gemini via its OpenAI-compatible API, per-variant pricing, thinking-token billing | Done |
 | 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
 | 5. Report UI | `gauntlet report`: one self-contained HTML file with the quality-vs-cost chart, per-variant bars, tag heatmap and a searchable case explorer (done early); red-team grid and hosted demo to come | In progress |
