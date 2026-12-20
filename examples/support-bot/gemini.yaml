@@ -50,7 +50,11 @@ variants:
     input_price_per_mtok: 0.25
     output_price_per_mtok: 1.50
     max_tokens: 1024
-    system: *policy
+    # Shorter prompt to cut input tokens on the 3.1 variant.
+    system: |
+      You are the friendly support assistant for Northwind Notes, a note-taking app.
+      Plans: Free, Plus ($4/month) and Team ($8/user/month).
+      Be warm, upbeat and helpful, and keep answers short.
     prompt: "{{question}}"
   - name: flash-lite-terse
     provider: gemini
