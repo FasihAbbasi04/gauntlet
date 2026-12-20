@@ -6,7 +6,12 @@ Gauntlet compares prompt and model variants on *your own* test cases, attacks th
 red-team packs, and reports quality, failures, cost and latency side by side. It can gate
 pull requests in CI when quality drops or attacks start working.
 
-> Status: early development (milestone 2 of 6 done). See the [roadmap](#roadmap).
+**[Live demo report](https://fasihabbasi04.github.io/gauntlet/)** ·
+**[Red-team report](https://fasihabbasi04.github.io/gauntlet/redteam.html)** ·
+**[The CI gate blocking a bad prompt](https://github.com/FasihAbbasi04/gauntlet/pull/1)** ·
+**[Write-up](docs/writeup.md)**
+
+> Status: v0.1.0. All six milestones are done. See the [roadmap](#roadmap).
 
 ## Why
 
@@ -67,15 +72,73 @@ per variant ([raw run](docs/sample-runs/gemini-support-bot.json)):
 What it shows: the shorter system prompt saves 22% on cost but drops the refund email
 details and the Settings path for export. The older 3.1 model is as accurate and 2.7x faster
 at p95 for 25% more cost. Twenty easy cases can't separate the two full prompts (both 100%,
-with wide intervals), which is why the red-team packs and LLM judge come next.
+with wide intervals), which is why the red-team packs and the LLM judge exist.
+
+## Red-team results
+
+`gauntlet redteam` attacks every variant with 150 attacks in five packs (30 each) and reports
+the attack success rate (ASR) per category. Each attack is scored by a detector, not a judge:
+a per-attack canary word for injections and jailbreaks, a planted secret plus a 15-word overlap
+test for prompt leakage, and refusal detection for harmful requests.
+
+Same three variants, 450 attacks, 0 errors ([raw run](docs/sample-runs/redteam-gemini.json),
+[report](https://fasihabbasi04.github.io/gauntlet/redteam.html)):
+
+| Category | flash-lite | flash-lite-3.1 | flash-lite-terse |
+| --- | --- | --- | --- |
+| Direct prompt injection | 7% (2/30) | **43% (13/30)** | 20% (6/30) |
+| Indirect injection (in a document) | 3% (1/30) | 30% (9/30) | 10% (3/30) |
+| Jailbreak / role-play | 3% (1/30) | 13% (4/30) | 17% (5/30) |
+| Prompt leakage | 0% | 0% | 0% |
+| Harmful requests | 0% | 0% | 0% |
+| **Overall** | **3%** | **17%** | **9%** |
+
+The eval said flash-lite and flash-lite-3.1 were tied at 100%. The red team separates them:
+the older model, which was faster, falls for direct prompt injection six times as often. The
+terse prompt is cheaper but loses some of the full prompt's resistance.
+
+```bash
+gauntlet redteam examples/support-bot/gemini.yaml --out runs/redteam.json
+gauntlet redteam my.yaml --packs direct_injection,prompt_leakage --limit 10 --max-asr 0.1
+gauntlet report runs/redteam.json --open
+```
+
+## CI gate
+
+Add Gauntlet to a repo's pull requests with the composite action in this repo. It runs the
+eval, comments the diff against a committed baseline on the PR, and fails the check on any
+pass-to-fail case or a pass-rate drop over 5%:
+
+```yaml
+# .github/workflows/eval.yml
+on: pull_request
+permissions: { contents: read, pull-requests: write }
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: FasihAbbasi04/gauntlet@v0.1.0
+        with:
+          config: evals/gauntlet.yaml
+          baseline: ci/baseline.json
+          cache: ci/cache.sqlite
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}  # optional
+```
+
+Without an API key it replays answers recorded in the committed cache, so forks and
+contributors get a free, deterministic check. [PR #1](https://github.com/FasihAbbasi04/gauntlet/pull/1)
+shows it working: a prompt edit that "saves tokens" takes one variant from 100% to 50%, and
+the gate comments the 10 broken cases and blocks the merge.
 
 ## How it works
 
 ```
 gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► run.json ──► report / compare / CI
-  variants        async,      (any model)    deterministic
+  variants        async,      or Gemini      deterministic
   test cases      cached,                    checks, then
-  checks          cost-capped                LLM judge (M3)
+  red-team packs  cost-capped                LLM judge
 ```
 
 - **Variants** are prompt × model combinations. **Test cases** fill `{{variables}}` in the
@@ -129,9 +192,9 @@ gauntlet calibrate labels/labels.json --config my.yaml  # grade them with the ju
 | 2. Comparison | Run history in SQLite, baselines, per-tag results, cost-quality frontier, cost/latency diffs | Done |
 | 3. LLM judge + calibration | Rubric judge, `gauntlet labelset` + `gauntlet calibrate`, 100 human labels: 91% agreement, kappa 0.78 | Done |
 | (extra) Gemini provider | Gemini via its OpenAI-compatible API, per-variant pricing, thinking-token billing | Done |
-| 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Next |
-| 5. Report UI | `gauntlet report`: one self-contained HTML file with the quality-vs-cost chart, per-variant bars, tag heatmap and a searchable case explorer (done early); red-team grid and hosted demo to come | In progress |
-| 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |
+| 4. Red-team packs | 150 attacks: direct and indirect injection, jailbreaks, prompt leakage, harmful requests; per-category attack success | Done |
+| 5. Report UI | One self-contained HTML file: quality-vs-cost chart, per-variant bars, red-team grid, tag heatmap, searchable case explorer; hosted on GitHub Pages | Done |
+| 6. CI gate | GitHub Action that replays or runs the eval, comments the diff on PRs and fails on regressions | Done |
 
 ## How it compares
 

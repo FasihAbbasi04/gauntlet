@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gauntlet-eval"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Compare prompts and models on your own test cases, red-team them, and get cost, latency and failure reports."
 readme = "README.md"
 license = "MIT"
