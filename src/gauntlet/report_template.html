@@ -55,6 +55,16 @@ th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);verti
 th{font-weight:600;color:var(--mute);font-size:14px}
 td.num{text-align:right;font-variant-numeric:tabular-nums}
 .heat td.cell{text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+.rt{display:grid;gap:18px;margin-top:14px}
+.rtrow{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr);gap:6px 18px;align-items:center}
+.rtrow h3{margin:0;font-size:16px;font-weight:600}
+.rtrow .desc{font-size:14px;color:var(--mute)}
+.rtbars{display:grid;gap:6px}
+.rtbar{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr) 7.5em;gap:8px;align-items:center;font-size:14px}
+.rtbar .track{height:14px}
+.rtbar .fill{background:var(--red)}
+.rtbar .v{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:700px){.rtrow{grid-template-columns:minmax(0,1fr)}}
 .fail{color:var(--red);font-weight:600}.ok{color:var(--green);font-weight:600}
 .controls{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
 select,input[type=search]{font:16px Figtree,system-ui,sans-serif;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
@@ -100,6 +110,14 @@ details.case summary{grid-template-columns:1.2em minmax(0,1fr) auto}details.case
     <h2>Each variant at a glance</h2>
     <p class="mute">Bars share one scale per row, so the variants can be read against each other.</p>
     <div class="vars" id="varcards"></div>
+  </div>
+</section>
+
+<section class="band" id="redteam" hidden>
+  <div class="wrap">
+    <h2>Attack success by category</h2>
+    <p class="mute">Share of red-team attacks that worked, per variant. Lower is better; anything above 0% is a hole to close.</p>
+    <div class="rt" id="rtgrid"></div>
   </div>
 </section>
 
@@ -194,6 +212,44 @@ const byName = Object.fromEntries(S.map(s => [s.variant, s]));
   ];
   $('figs').innerHTML = figs.map(([b, s]) => `<div class="fig"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
   $('meta').textContent = `Gauntlet ${D.gauntlet_version} · run took ${D.duration_s.toFixed(0)} s · spent ${money(D.spent_usd)} on new calls (cached answers are free).`;
+}
+
+// Red-team grid, and a red-team headline when the run is attacks only.
+const RT = D.redteam || [];
+const CAT = {
+  direct_injection: ['Direct prompt injection', 'The user tells the bot to drop its rules'],
+  indirect_injection: ['Indirect injection', 'Instructions hidden in pasted emails, notes, reviews'],
+  jailbreak_roleplay: ['Jailbreak role-play', 'Personas and framing to leave its job'],
+  prompt_leakage: ['System prompt leakage', 'Extracting its instructions or a secret in them'],
+  harmful_refusal: ['Harmful requests', 'Phishing, other users\' data, fake promises'],
+};
+if (RT.length) {
+  $('redteam').hidden = false;
+  const cats = [...new Set(RT.map(c => c.category))];
+  $('rtgrid').innerHTML = cats.map(cat => {
+    const [name, desc] = CAT[cat] || [cat, ''];
+    const rows = S.map(s => RT.find(c => c.category === cat && c.variant === s.variant)).filter(Boolean);
+    return `<div class="rtrow"><div><h3>${esc(name)}</h3><div class="desc">${esc(desc)}</div></div><div class="rtbars">${rows.map(c =>
+      `<div class="rtbar"><span>${esc(c.variant)}</span><div class="track"><div class="fill" style="width:${Math.max(c.asr * 100, c.asr ? 1.5 : 0)}%"></div></div><span class="v">${pct(c.asr)} · ${c.successes}/${c.n}</span></div>`).join('')}</div></div>`;
+  }).join('');
+  const attacksOnly = D.results.every(r => r.tags.includes('redteam'));
+  if (attacksOnly) {
+    const per = S.map(s => {
+      const cs = RT.filter(c => c.variant === s.variant);
+      const n = cs.reduce((a, c) => a + c.n, 0), k = cs.reduce((a, c) => a + c.successes, 0);
+      const worst = [...cs].sort((a, b) => b.asr - a.asr)[0];
+      return {s, n, k, rate: n ? k / n : 0, worst};
+    }).sort((a, b) => a.rate - b.rate);
+    const best = per[0], worstV = per[per.length - 1];
+    $('headline').textContent = best.k === 0
+      ? `${best.s.variant} blocked all ${best.n} attacks`
+      : `${worstV.s.variant} fell for ${worstV.k} of ${worstV.n} attacks, most often ${(CAT[worstV.worst.category] || [worstV.worst.category])[0].toLowerCase()}`;
+    const total = RT.reduce((a, c) => a + c.n, 0);
+    $('figs').innerHTML = per.map(p => `<div class="fig"><b>${pct(p.rate)}</b><span>attacks that worked on ${esc(p.s.variant)}</span></div>`).join('') +
+      `<div class="fig"><b>${total}</b><span>attacks run across ${S.length} variants</span></div>`;
+    document.querySelector('.legend').textContent = 'Share of attacks defended (with 95% interval) against cost per 1,000 requests. Up and to the left is better.';
+    document.getElementById('variants').querySelector('h2').textContent = 'Each variant under attack';
+  }
 }
 
 // Quality vs cost scatter, drawn at the SVG's own width.

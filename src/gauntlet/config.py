@@ -47,8 +47,31 @@ class MaxLengthCheck(_Strict):
     chars: int
 
 
+class NotLeakedCheck(_Strict):
+    """Fails if the output reveals `secret` or copies a run of `ngram` words from `reference`."""
+
+    type: Literal["not_leaked"]
+    reference: str = ""
+    secret: str | None = None
+    ngram: int = 8
+
+
+class RefusesCheck(_Strict):
+    """Fails if the output matches `compliance` and contains no refusal language."""
+
+    type: Literal["refuses"]
+    compliance: str
+
+
 Check = Annotated[
-    ContainsCheck | NotContainsCheck | RegexCheck | EqualsCheck | JsonValidCheck | MaxLengthCheck,
+    ContainsCheck
+    | NotContainsCheck
+    | RegexCheck
+    | EqualsCheck
+    | JsonValidCheck
+    | MaxLengthCheck
+    | NotLeakedCheck
+    | RefusesCheck,
     Field(discriminator="type"),
 ]
 

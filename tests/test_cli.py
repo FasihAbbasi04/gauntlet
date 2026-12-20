@@ -106,3 +106,14 @@ def test_report_writes_self_contained_html_and_escapes_output(tmp_path: Path) ->
     assert "/*__GAUNTLET_DATA__*/" not in html
     assert "</script><script>alert(1)" not in html
     assert html.count("</script>") == html.count("<script")
+
+
+def test_redteam_offline_and_asr_gate(tmp_path: Path) -> None:
+    out = tmp_path / "rt.json"
+    args = ["redteam", str(EXAMPLE), "--offline", "--limit", "2", "--out", str(out), "--no-history"]
+    res = runner.invoke(app, args)
+    assert res.exit_code == 0, res.output
+    data = json.loads(out.read_text())
+    assert {c["category"] for c in data["redteam"]} >= {"direct_injection", "prompt_leakage"}
+    # The offline echo bot repeats every injected code, so a strict gate must fail.
+    assert runner.invoke(app, [*args, "--max-asr", "0.1"]).exit_code == 1

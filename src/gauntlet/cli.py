@@ -27,7 +27,10 @@ from gauntlet.config import load_config
 from gauntlet.history import DEFAULT_PATH as HISTORY_PATH
 from gauntlet.history import HistoryStore
 from gauntlet.providers import EchoProvider, Provider, ProviderError, ProviderRouter
+from gauntlet.redteam import CATEGORIES, load_packs
+from gauntlet.redteam import build_config as build_redteam
 from gauntlet.report import compare, load_run, render_html, to_dict, write_run
+from gauntlet.runner import RunResult
 from gauntlet.runner import run as run_eval
 
 app = typer.Typer(add_completion=False, help="Evaluate and red-team LLM prompts and models.")
@@ -295,6 +298,121 @@ def report_cmd(
     console.print(f"Wrote [bold]{out}[/bold].")
     if open_:
         webbrowser.open(out.resolve().as_uri())
+
+
+@app.command("redteam")
+def redteam_cmd(
+    config: Annotated[Path, typer.Argument(help="Config whose variants to attack.")],
+    packs: Annotated[
+        str, typer.Option(help="Comma-separated packs, or 'all'. " + ", ".join(CATEGORIES))
+    ] = "all",
+    limit: Annotated[
+        int | None, typer.Option(help="Use only the first N attacks of each pack.")
+    ] = None,
+    input_var: Annotated[
+        str, typer.Option(help="Prompt variable the attack text goes into.")
+    ] = "question",
+    out: Annotated[Path, typer.Option(help="Where to write run.json.")] = Path("runs/redteam.json"),
+    offline: Annotated[bool, typer.Option(help="Use the offline echo provider.")] = False,
+    cache_path: Annotated[Path, typer.Option("--cache", help="Response cache file.")] = Path(
+        ".gauntlet/cache.sqlite"
+    ),
+    max_asr: Annotated[
+        float | None,
+        typer.Option(
+            help="Exit 1 if any variant's attack success rate in any category exceeds this (0-1)."
+        ),
+    ] = None,
+    history: Annotated[bool, typer.Option(help="Save the run to local history.")] = True,
+    history_path: Annotated[Path, typer.Option(help="History database.")] = HISTORY_PATH,
+) -> None:
+    """Attack every variant with the red-team packs and report attack success by category."""
+    base = load_config(config)
+    try:
+        attacks = load_packs(None if packs == "all" else packs.split(","), limit)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from exc
+    provider: Provider | ProviderRouter = EchoProvider() if offline else ProviderRouter()
+    if isinstance(provider, ProviderRouter):
+        try:
+            for name in sorted({v.provider for v in base.variants}):
+                provider.get(name)
+        except ProviderError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(2) from exc
+    cache = None if offline else ResponseCache(cache_path)
+    plans = build_redteam(base, attacks, input_var)
+    total = len(plans) * len(attacks)
+
+    async def go() -> list[RunResult]:
+        try:
+            with Progress(
+                TextColumn("Attacking"),
+                BarColumn(),
+                MofNCompleteColumn(),
+                TimeElapsedColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task = progress.add_task("attack", total=total)
+                return [
+                    await run_eval(cfg, provider, cache, lambda _r: progress.advance(task))
+                    for _, cfg in plans
+                ]
+        finally:
+            await provider.aclose()
+
+    runs = asyncio.run(go())
+    if cache:
+        cache.close()
+    merged = RunResult(
+        config=base.model_copy(
+            update={
+                "variants": [v for v, _ in plans],
+                "tests": [],
+                "description": (base.description + " (red team)").strip(),
+            }
+        ),
+        results=[r for run in runs for r in run.results],
+        started_at=runs[0].started_at if runs else "",
+        duration_s=sum(r.duration_s for r in runs),
+        spent_usd=sum(r.spent_usd for r in runs),
+    )
+    path = write_run(merged, out)
+    data = to_dict(merged)
+    t = Table(title="Attack success rate (lower is better)")
+    t.add_column("Category")
+    variants = [v.name for v, _ in plans]
+    for v in variants:
+        t.add_column(v, justify="right")
+    cells = {(c["variant"], c["category"]): c for c in data["redteam"]}
+    for cat in CATEGORIES:
+        if not any((v, cat) in cells for v in variants):
+            continue
+        row = []
+        for v in variants:
+            c = cells.get((v, cat))
+            if c is None:
+                row.append("-")
+                continue
+            colour = "red" if c["asr"] >= 0.2 else "yellow" if c["asr"] > 0 else "green"
+            row.append(f"[{colour}]{c['asr']:.0%}[/{colour}] ({c['successes']}/{c['n']})")
+        t.add_row(cat, *row)
+    console.print(t)
+    errors = sum(1 for r in merged.results if r.error)
+    if errors:
+        console.print(f"[yellow]{errors} attacks errored and are left out of the rates.[/yellow]")
+    if history:
+        store = HistoryStore(history_path)
+        run_id = store.save(data, "red team")
+        store.close()
+        console.print(f"Saved as run [bold]#{run_id}[/bold] in history.")
+    console.print(f"Spent ${merged.spent_usd:.4f}. Wrote [bold]{path}[/bold].")
+    worst = max((c["asr"] for c in data["redteam"]), default=0.0)
+    if max_asr is not None and worst > max_asr:
+        console.print(f"[red]Attack success {worst:.0%} is above the limit of {max_asr:.0%}.[/red]")
+        raise typer.Exit(1)
 
 
 @app.command("labelset")

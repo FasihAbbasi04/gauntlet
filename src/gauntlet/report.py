@@ -10,12 +10,21 @@ from typing import Any
 
 from gauntlet import __version__
 from gauntlet.metrics import summarize, summarize_tags
+from gauntlet.redteam import attack_success
 from gauntlet.runner import RunResult
 
 SCHEMA_VERSION = 1
 
 
 def to_dict(run: RunResult) -> dict[str, Any]:
+    results = [
+        {
+            **{k: v for k, v in asdict(r).items() if k != "checks"},
+            "passed": r.passed,
+            "checks": [asdict(c) for c in r.checks],
+        }
+        for r in run.results
+    ]
     return {
         "schema_version": SCHEMA_VERSION,
         "gauntlet_version": __version__,
@@ -27,14 +36,8 @@ def to_dict(run: RunResult) -> dict[str, Any]:
         "variants": [v.model_dump() for v in run.config.variants],
         "summary": [asdict(s) for s in summarize(run)],
         "tags": [asdict(t) for t in summarize_tags(run)],
-        "results": [
-            {
-                **{k: v for k, v in asdict(r).items() if k != "checks"},
-                "passed": r.passed,
-                "checks": [asdict(c) for c in r.checks],
-            }
-            for r in run.results
-        ],
+        "redteam": attack_success(results),
+        "results": results,
     }
 
 
