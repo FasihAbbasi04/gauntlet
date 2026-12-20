@@ -94,6 +94,24 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 - Pass rates are reported with 95% Wilson intervals, because 20 test cases can't tell 80%
   from 90%, and the report should say so.
 
+## Can the judge be trusted?
+
+Gauntlet doesn't assume its LLM judge is right. 100 real answers were labelled pass or fail
+by hand, blind to the model, and the judge graded the same answers
+([full write-up](docs/judge-calibration.md)):
+
+| Agreement | Cohen's kappa | Bad answers caught | Judge fails that were real | Order sensitivity |
+| --- | --- | --- | --- | --- |
+| 91% | 0.78 | 23 of 25 (92%) | 77% | 7% of verdicts flip |
+
+It errs on the strict side (7 of 9 disagreements fail an answer the human passed), and is
+stricter on long answers, which carry more claims to object to.
+
+```bash
+gauntlet labelset runs/today.json --config my.yaml      # export answers to label
+gauntlet calibrate labels/labels.json --config my.yaml  # grade them with the judge
+```
+
 ## Design decisions
 
 | Decision | Why |
@@ -109,9 +127,9 @@ gauntlet.yaml ──► runner ──► OpenRouter ──► scorers ──► 
 | --- | --- | --- |
 | 1. Core runner | Config, OpenRouter client, cache, deterministic checks, cost/latency, CLI | Done |
 | 2. Comparison | Run history in SQLite, baselines, per-tag results, cost-quality frontier, cost/latency diffs | Done |
-| 3. LLM judge + calibration | Rubric judge (built), `gauntlet labelset` + `gauntlet calibrate` (built), 100 human labels (in progress) | In progress |
+| 3. LLM judge + calibration | Rubric judge, `gauntlet labelset` + `gauntlet calibrate`, 100 human labels: 91% agreement, kappa 0.78 | Done |
 | (extra) Gemini provider | Gemini via its OpenAI-compatible API, per-variant pricing, thinking-token billing | Done |
-| 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Planned |
+| 4. Red-team packs | Prompt injection (direct and indirect), jailbreaks, prompt leakage, refusal; per-category attack success | Next |
 | 5. Report UI | `gauntlet report`: one self-contained HTML file with the quality-vs-cost chart, per-variant bars, tag heatmap and a searchable case explorer (done early); red-team grid and hosted demo to come | In progress |
 | 6. CI gate | GitHub Action that comments the diff on PRs and fails on regressions | Planned |
 
